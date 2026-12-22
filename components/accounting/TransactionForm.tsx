@@ -1,13 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import {
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
   RECORD_CHOICES,
 } from "@/lib/accounting/constants";
-import { todayIso } from "@/lib/accounting/dates";
+import { formatDate, isValidIsoDate, todayIso } from "@/lib/accounting/dates";
 import { billDueDate, isBillMonth } from "@/lib/accounting/obligations";
 import { formatCurrency, parseNonNegativeAmount, parsePositiveAmount } from "@/lib/accounting/format";
 import { createId } from "@/lib/accounting/id";
@@ -91,10 +91,15 @@ export default function TransactionForm({
   );
   const [errors, setErrors] = useState<string[]>([]);
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
+  const purchaseDetails = useRef<HTMLDetailsElement>(null);
 
   const hasAssets = data.assetAccounts.length > 0;
   const hasLiabilities = data.liabilityAccounts.length > 0;
   const hasMealPlans = (data.mealPlanAccounts ?? []).length > 0;
+  const quickPurchase = type === "expense" && !editingTransaction;
+  const defaultPaymentAccount = quickPurchase && data.assetAccounts.length === 1 && !hasLiabilities &&
+    data.assetAccounts[0].openingBalanceDate <= date ? `asset:${data.assetAccounts[0].id}` : "";
+  const selectedPaymentAccount = paymentAccount || defaultPaymentAccount;
 
   const chooseType = (nextType: TransactionType) => {
     setType(nextType);
@@ -124,7 +129,7 @@ export default function TransactionForm({
       };
     }
     if (type === "expense") {
-      const [paymentAccountType, paymentAccountId = ""] = paymentAccount.split(":");
+      const [paymentAccountType, paymentAccountId = ""] = selectedPaymentAccount.split(":");
       return {
         ...common,
         type,
@@ -178,6 +183,8 @@ export default function TransactionForm({
     const transaction = buildTransaction();
     const nextErrors = validateTransaction(transaction, data);
     if (nextErrors.length) {
+      const invalidBillMonth = billId && (!linkedBill || !isBillMonth(billMonth) || billMonth < (linkedBill.firstMonth ?? ""));
+      if (purchaseDetails.current && (!isValidIsoDate(date) || invalidBillMonth)) purchaseDetails.current.open = true;
       setErrors(nextErrors);
       setSavedMessage(null);
       return;
@@ -196,6 +203,9 @@ export default function TransactionForm({
       setPrincipalAmount("");
       setInterestAmount("");
       setPurchasePrincipalAmount("");
+      if (transaction.type === "expense" && transaction.billPayment) setExpenseCategory("uncategorized");
+      setBillId("");
+      setBillMonth("");
     }
   };
 
@@ -209,15 +219,49 @@ export default function TransactionForm({
     );
   }
 
+  const dateField = <Field label="Date"><TextInput type="date" value={date} onChange={(event) => setDate(event.target.value)} /></Field>;
+  const statusField = <Field label="Status" helper="Only posted transactions affect balances and reports."><SelectInput value={status} onChange={(event) => setStatus(event.target.value as TransactionStatus)}><option value="posted">Posted</option><option value="pending">Pending</option></SelectInput></Field>;
+  const noteField = <Field label="Note (optional)"><TextArea rows={3} value={note} onChange={(event) => setNote(event.target.value)} placeholder="Add context for your records" /></Field>;
+  const billFields = type === "expense" && Boolean(data.obligations?.length) && (
+    <>
+      <Field label="Match to a bill" helper="Choose the bill this transaction pays.">
+        <SelectInput value={billId} onChange={(event) => {
+          const id = event.target.value;
+          setBillId(id);
+          const bill = data.obligations?.find((item) => item.id === id);
+          if (bill) {
+            setExpenseCategory(bill.category);
+            const paymentMonth = date.slice(0, 7);
+            setBillMonth(bill.firstMonth && bill.firstMonth > paymentMonth ? bill.firstMonth : paymentMonth);
+          }
+        }}>
+          <option value="">No bill matched</option>
+          {data.obligations?.map((bill) => <option key={bill.id} value={bill.id}>{bill.name}</option>)}
+        </SelectInput>
+      </Field>
+      {linkedBill && (
+        <Field label="Billing month" helper={isBillMonth(billMonth) ? `Bill due ${billDueDate(linkedBill, billMonth)}` : "Choose the month this payment covers."}>
+          <TextInput type="month" value={billMonth} min={linkedBill.firstMonth} onChange={(event) => setBillMonth(event.target.value)} />
+        </Field>
+      )}
+    </>
+  );
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 md:space-y-6">
       <SectionHeading
         eyebrow={editingTransaction ? "Edit ledger entry" : "Record"}
         title={editingTransaction ? "Correct what happened" : "What happened?"}
-        description="Enter a positive amount. The transaction type determines which accounts increase or decrease."
       />
 
-      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4" role="group" aria-label="Transaction type">
+      <div className="md:hidden">
+        <Field label="Transaction type">
+          <SelectInput value={type} onChange={(event) => chooseType(event.target.value as TransactionType)}>
+            {RECORD_CHOICES.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
+          </SelectInput>
+        </Field>
+      </div>
+      <div className="hidden gap-2 md:grid md:grid-cols-2 lg:grid-cols-4" role="group" aria-label="Transaction type">
         {RECORD_CHOICES.map((choice) => (
           <button
             key={choice.value}
@@ -238,112 +282,99 @@ export default function TransactionForm({
         ))}
       </div>
 
-      <SectionCard>
-        <div className="grid gap-5 md:grid-cols-2">
-          <Field label="Date"><TextInput type="date" value={date} onChange={(event) => setDate(event.target.value)} /></Field>
-          <Field label="Description"><TextInput value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What happened?" /></Field>
+      <SectionCard className={quickPurchase ? "max-sm:p-4!" : ""}>
+        <form noValidate onSubmit={(event) => { event.preventDefault(); submit(); }}>
+          <div className="grid gap-3 sm:gap-4 md:grid-cols-2">
+            {!quickPurchase && dateField}
+            <Field label="Description"><TextInput value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What happened?" /></Field>
 
-          {type !== "debt-payment" && (
-            <Field label="Amount"><MoneyTextInput value={amount} onChange={setAmount} /></Field>
-          )}
+            {type !== "debt-payment" && (
+              <Field label="Amount"><MoneyTextInput value={amount} onChange={setAmount} /></Field>
+            )}
 
-          {type === "income" && (
-            <>
-              <AssetSelect label="Destination cash account" value={assetAccountId} onChange={setAssetAccountId} data={data} />
-              <Field label="Income or funding category"><SelectInput value={incomeCategory} onChange={(event) => setIncomeCategory(event.target.value as IncomeCategory)}>{INCOME_CATEGORIES.map((category) => <option key={category.value} value={category.value}>{category.label}</option>)}</SelectInput></Field>
-            </>
-          )}
+            {type === "income" && (
+              <>
+                <AssetSelect label="Destination cash account" value={assetAccountId} onChange={setAssetAccountId} data={data} />
+                <Field label="Income or funding category"><SelectInput value={incomeCategory} onChange={(event) => setIncomeCategory(event.target.value as IncomeCategory)}>{INCOME_CATEGORIES.map((category) => <option key={category.value} value={category.value}>{category.label}</option>)}</SelectInput></Field>
+              </>
+            )}
 
-          {type === "expense" && (
-            <>
-              <Field label="Payment account"><SelectInput value={paymentAccount} onChange={(event) => setPaymentAccount(event.target.value)}><option value="">Select an account</option><optgroup label="Cash accounts">{data.assetAccounts.map((account) => <option key={account.id} value={`asset:${account.id}`}>{account.name}</option>)}</optgroup><optgroup label="Credit cards and liabilities">{data.liabilityAccounts.map((account) => <option key={account.id} value={`liability:${account.id}`}>{account.name}</option>)}</optgroup></SelectInput></Field>
-              <Field label="Expense category" helper="You can leave this uncategorized and review it later."><SelectInput value={expenseCategory} onChange={(event) => setExpenseCategory(event.target.value as ExpenseCategory)}>{EXPENSE_CATEGORIES.map((category) => <option key={category.value} value={category.value}>{category.label}</option>)}</SelectInput></Field>
-              {Boolean(data.obligations?.length) && (
-                <>
-                  <Field label="Match to a bill" helper="Choose the bill this transaction pays.">
-                    <SelectInput value={billId} onChange={(event) => {
-                      const id = event.target.value;
-                      setBillId(id);
-                      const bill = data.obligations?.find((item) => item.id === id);
-                      if (bill) {
-                        setExpenseCategory(bill.category);
-                        const paymentMonth = date.slice(0, 7);
-                        setBillMonth(bill.firstMonth && bill.firstMonth > paymentMonth ? bill.firstMonth : paymentMonth);
-                      }
-                    }}>
-                      <option value="">No bill matched</option>
-                      {data.obligations?.map((bill) => <option key={bill.id} value={bill.id}>{bill.name}</option>)}
-                    </SelectInput>
-                  </Field>
-                  {linkedBill && (
-                    <Field label="Billing month" helper={isBillMonth(billMonth) ? `Bill due ${billDueDate(linkedBill, billMonth)}` : "Choose the month this payment covers."}>
-                      <TextInput type="month" value={billMonth} min={linkedBill.firstMonth} onChange={(event) => setBillMonth(event.target.value)} />
-                    </Field>
-                  )}
-                </>
-              )}
-            </>
-          )}
+            {type === "expense" && (
+              <>
+                <Field label="Payment account"><SelectInput value={selectedPaymentAccount} onChange={(event) => setPaymentAccount(event.target.value)}><option value="" disabled={Boolean(defaultPaymentAccount)}>Select an account</option><optgroup label="Cash accounts">{data.assetAccounts.map((account) => <option key={account.id} value={`asset:${account.id}`}>{account.name}</option>)}</optgroup><optgroup label="Credit cards and liabilities">{data.liabilityAccounts.map((account) => <option key={account.id} value={`liability:${account.id}`}>{account.name}</option>)}</optgroup></SelectInput></Field>
+                <Field label="Expense category" helper="You can leave this uncategorized and review it later."><SelectInput value={expenseCategory} onChange={(event) => setExpenseCategory(event.target.value as ExpenseCategory)}>{EXPENSE_CATEGORIES.map((category) => <option key={category.value} value={category.value}>{category.label}</option>)}</SelectInput></Field>
+                {!quickPurchase && billFields}
+              </>
+            )}
 
-          {type === "borrowing" && (
-            <>
-              <AssetSelect label="Destination cash account" value={assetAccountId} onChange={setAssetAccountId} data={data} />
-              <LiabilitySelect label="Liability account" value={liabilityAccountId} onChange={setLiabilityAccountId} data={data} />
-            </>
-          )}
+            {type === "borrowing" && (
+              <>
+                <AssetSelect label="Destination cash account" value={assetAccountId} onChange={setAssetAccountId} data={data} />
+                <LiabilitySelect label="Liability account" value={liabilityAccountId} onChange={setLiabilityAccountId} data={data} />
+              </>
+            )}
 
-          {type === "debt-payment" && (
-            <>
-              <AssetSelect label="Cash account used" value={assetAccountId} onChange={setAssetAccountId} data={data} />
-              <LiabilitySelect label="Liability being paid" value={liabilityAccountId} onChange={setLiabilityAccountId} data={data} />
-              <Field label="Principal amount" helper="This portion reduces the balance owed."><MoneyTextInput value={principalAmount} onChange={setPrincipalAmount} /></Field>
-              <Field label="Interest amount" helper="Interest is recorded as an expense."><MoneyTextInput value={interestAmount} onChange={setInterestAmount} /></Field>
-              <Field label="Principal covering recent purchases" helper="Leave blank to apply principal to unpaid recorded purchases first. Any remainder pays the balance you already owed."><MoneyTextInput value={purchasePrincipalAmount} onChange={setPurchasePrincipalAmount} placeholder="Automatic" /></Field>
-              <div className="rounded-xl border border-[#decfb0] bg-sky-50 px-4 py-3 text-sm md:col-span-2">
-                Total payment: <span className="font-semibold">{formatCurrency((parseNonNegativeAmount(principalAmount) ?? 0) + (parseNonNegativeAmount(interestAmount) ?? 0))}</span>
-              </div>
-            </>
-          )}
+            {type === "debt-payment" && (
+              <>
+                <AssetSelect label="Cash account used" value={assetAccountId} onChange={setAssetAccountId} data={data} />
+                <LiabilitySelect label="Liability being paid" value={liabilityAccountId} onChange={setLiabilityAccountId} data={data} />
+                <Field label="Principal amount" helper="This portion reduces the balance owed."><MoneyTextInput value={principalAmount} onChange={setPrincipalAmount} /></Field>
+                <Field label="Interest amount" helper="Interest is recorded as an expense."><MoneyTextInput value={interestAmount} onChange={setInterestAmount} /></Field>
+                <Field label="Principal covering recent purchases" helper="Leave blank to apply principal to unpaid recorded purchases first. Any remainder pays the balance you already owed."><MoneyTextInput value={purchasePrincipalAmount} onChange={setPurchasePrincipalAmount} placeholder="Automatic" /></Field>
+                <div className="rounded-xl border border-[#decfb0] bg-sky-50 px-4 py-3 text-sm md:col-span-2">
+                  Total payment: <span className="font-semibold">{formatCurrency((parseNonNegativeAmount(principalAmount) ?? 0) + (parseNonNegativeAmount(interestAmount) ?? 0))}</span>
+                </div>
+              </>
+            )}
 
-          {type === "transfer" && (
-            <>
-              <AssetSelect label="Source cash account" value={assetAccountId} onChange={setAssetAccountId} data={data} />
-              <AssetSelect label="Destination cash account" value={secondAssetAccountId} onChange={setSecondAssetAccountId} data={data} />
-            </>
-          )}
+            {type === "transfer" && (
+              <>
+                <AssetSelect label="Source cash account" value={assetAccountId} onChange={setAssetAccountId} data={data} />
+                <AssetSelect label="Destination cash account" value={secondAssetAccountId} onChange={setSecondAssetAccountId} data={data} />
+              </>
+            )}
 
-          {type === "meal-plan-funding" && (
-            <>
-              <Field label="Account used"><SelectInput value={paymentAccount} onChange={(event) => setPaymentAccount(event.target.value)}><option value="">Select an account</option><optgroup label="Cash accounts">{data.assetAccounts.map((account) => <option key={account.id} value={`asset:${account.id}`}>{account.name}</option>)}</optgroup><optgroup label="Credit or student account">{data.liabilityAccounts.map((account) => <option key={account.id} value={`liability:${account.id}`}>{account.name}</option>)}</optgroup></SelectInput></Field>
-              <MealPlanSelect value={mealPlanAccountId} onChange={setMealPlanAccountId} data={data} />
-            </>
-          )}
+            {type === "meal-plan-funding" && (
+              <>
+                <Field label="Account used"><SelectInput value={paymentAccount} onChange={(event) => setPaymentAccount(event.target.value)}><option value="">Select an account</option><optgroup label="Cash accounts">{data.assetAccounts.map((account) => <option key={account.id} value={`asset:${account.id}`}>{account.name}</option>)}</optgroup><optgroup label="Credit or student account">{data.liabilityAccounts.map((account) => <option key={account.id} value={`liability:${account.id}`}>{account.name}</option>)}</optgroup></SelectInput></Field>
+                <MealPlanSelect value={mealPlanAccountId} onChange={setMealPlanAccountId} data={data} />
+              </>
+            )}
 
-          {type === "meal-plan-use" && (
-            <>
-              <MealPlanSelect value={mealPlanAccountId} onChange={setMealPlanAccountId} data={data} />
-              <Field label="Food category"><SelectInput value={expenseCategory === "groceries" ? "groceries" : "dining-out"} onChange={(event) => setExpenseCategory(event.target.value as ExpenseCategory)}><option value="groceries">Groceries</option><option value="dining-out">Dining out</option></SelectInput></Field>
-            </>
-          )}
+            {type === "meal-plan-use" && (
+              <>
+                <MealPlanSelect value={mealPlanAccountId} onChange={setMealPlanAccountId} data={data} />
+                <Field label="Food category"><SelectInput value={expenseCategory === "groceries" ? "groceries" : "dining-out"} onChange={(event) => setExpenseCategory(event.target.value as ExpenseCategory)}><option value="groceries">Groceries</option><option value="dining-out">Dining out</option></SelectInput></Field>
+              </>
+            )}
 
-          <Field label="Status" helper="Only posted transactions affect balances and reports."><SelectInput value={status} onChange={(event) => setStatus(event.target.value as TransactionStatus)}><option value="posted">Posted</option><option value="pending">Pending</option></SelectInput></Field>
-          <Field label="Note (optional)"><TextArea rows={3} value={note} onChange={(event) => setNote(event.target.value)} placeholder="Add context for your records" /></Field>
-        </div>
-
-        <EducationNote type={type} hasLiabilities={hasLiabilities} hasMealPlans={hasMealPlans} />
-
-        {errors.length > 0 && (
-          <div role="alert" className="mt-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
-            <p className="font-semibold">Please fix the following:</p>
-            <ul className="mt-1 list-disc pl-5">{errors.map((error) => <li key={error}>{error}</li>)}</ul>
+            {!quickPurchase && <>{statusField}{noteField}</>}
           </div>
-        )}
-        {savedMessage && <p role="status" className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800">{savedMessage}</p>}
 
-        <div className="mt-6 flex flex-wrap gap-2">
-          <PrimaryButton type="button" onClick={submit}>{editingTransaction ? "Update transaction" : "Add to ledger"}</PrimaryButton>
-          {editingTransaction && onCancelEdit && <SecondaryButton type="button" onClick={onCancelEdit}>Cancel editing</SecondaryButton>}
-        </div>
+          {quickPurchase ? (
+            <details ref={purchaseDetails} className="mt-4 border-t border-[#decfb0]">
+              <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-800">
+                Purchase details <span className="font-normal text-slate-600">· {isValidIsoDate(date) ? formatDate(date) : "Date needed"} · {status === "posted" ? "Posted" : "Pending"}{linkedBill ? ` · ${linkedBill.name}` : ""}</span>
+              </summary>
+              <div className="grid gap-4 pt-2 md:grid-cols-2">
+                {dateField}{statusField}{billFields}{noteField}
+              </div>
+            </details>
+          ) : <EducationNote type={type} hasLiabilities={hasLiabilities} hasMealPlans={hasMealPlans} />}
+
+          {errors.length > 0 && (
+            <div role="alert" className="mt-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+              <p className="font-semibold">Please fix the following:</p>
+              <ul className="mt-1 list-disc pl-5">{errors.map((error) => <li key={error}>{error}</li>)}</ul>
+            </div>
+          )}
+          {savedMessage && <p role="status" className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800">{savedMessage}</p>}
+
+          <div className="mt-6 flex flex-wrap gap-2">
+            <PrimaryButton type="submit" className="min-h-11">{editingTransaction ? "Update transaction" : "Add to ledger"}</PrimaryButton>
+            {editingTransaction && onCancelEdit && <SecondaryButton type="button" onClick={onCancelEdit}>Cancel editing</SecondaryButton>}
+          </div>
+        </form>
       </SectionCard>
     </div>
   );

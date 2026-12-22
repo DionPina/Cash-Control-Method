@@ -13,6 +13,7 @@ import AccountsPanel from "./AccountsPanel";
 import Dashboard from "./Dashboard";
 import OnboardingFlow from "./OnboardingFlow";
 import PlanPanel from "./PlanPanel";
+import type { PlanFocus, PlanTarget } from "./planNavigation";
 import ReportsPanel, { type ReportView } from "./ReportsPanel";
 import TransactionForm from "./TransactionForm";
 import TransactionLedger from "./TransactionLedger";
@@ -55,10 +56,12 @@ export default function CashControlApp() {
   const requestedReview = params.get("period");
   const reviewView = requestedReview === "weekly" || requestedReview === "monthly" ? requestedReview : "daily";
   const [filters, setFilters] = useState({ ...DEFAULT_TRANSACTION_FILTERS });
+  const [planFocus, setPlanFocus] = useState<PlanFocus | null>(null);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [workspaceVersion, setWorkspaceVersion] = useState(0);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [lastBackupAt, setLastBackupAt] = useState<string | null>(null);
+  const isOnboarded = Boolean(store.data.profile?.onboardingComplete);
   const importInput = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const focusPanel = useRef(false);
@@ -78,7 +81,7 @@ export default function CashControlApp() {
     focusPanel.current = false;
     panel.current.focus({ preventScroll: true });
     panel.current.scrollIntoView({ block: "start", behavior: "instant" });
-  }, [activeArea, store.hydrated]);
+  }, [activeArea, isOnboarded, store.hydrated]);
 
   if (!store.hydrated) {
     return (
@@ -121,9 +124,16 @@ export default function CashControlApp() {
     navigate("activity");
   };
 
+  const openPlan = (target: PlanTarget) => {
+    navigate("plan");
+    focusPanel.current = false;
+    setPlanFocus({ target });
+  };
+
   const resetWorkspace = () => {
     setEditingTransaction(null);
     setFilters({ ...DEFAULT_TRANSACTION_FILTERS });
+    setPlanFocus(null);
     setWorkspaceVersion((version) => version + 1);
     navigate("home");
   };
@@ -230,7 +240,7 @@ export default function CashControlApp() {
     />
   );
 
-  if (!store.data.profile?.onboardingComplete) {
+  if (!isOnboarded) {
     return (
       <>
         {conflictNotice}
@@ -262,7 +272,8 @@ export default function CashControlApp() {
         )}
         {!store.needsRecovery && <OnboardingFlow
           onComplete={(data) => {
-            store.replaceAllData(data);
+            if (!store.replaceAllData(data)) return;
+            focusPanel.current = true;
             navigate("home");
           }}
           onLoadSample={loadSampleData}
@@ -330,6 +341,7 @@ export default function CashControlApp() {
             <Dashboard
               data={store.data}
               onNavigate={(area) => navigate(area)}
+              onOpenPlan={openPlan}
               onShowTransactions={showTransactions}
               onWeeklyReview={() => navigate("reviews", "weekly")}
             />
@@ -360,6 +372,7 @@ export default function CashControlApp() {
           <Activity key={`plan-${workspaceVersion}-${todayIso().slice(0, 7)}`} mode={activeArea === "plan" ? "visible" : "hidden"}>
             <PlanPanel
               data={store.data}
+              focusRequest={planFocus}
               onSavePlan={store.saveMonthlyPlan}
               saveStatus={store.saveStatus}
               onSaveObligation={store.upsertObligation}
@@ -398,7 +411,8 @@ export default function CashControlApp() {
           )}
           <Activity key={`reviews-${workspaceVersion}`} mode={activeArea === "reviews" ? "visible" : "hidden"}>
             <ReportsPanel data={store.data} view={reviewView}
-              onViewChange={(view) => navigate("reviews", view)} onShowTransactions={showTransactions} />
+              onViewChange={(view) => navigate("reviews", view)} onShowTransactions={showTransactions}
+              onOpenPlan={openPlan} onOpenAccounts={() => navigate("accounts")} />
           </Activity>
           {activeArea === "settings" && (
             <div className="max-w-3xl space-y-5">

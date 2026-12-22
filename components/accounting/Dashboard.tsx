@@ -10,16 +10,18 @@ import { generateMonthlyReport, generateWeeklyReport } from "@/lib/accounting/re
 import type { TransactionScope } from "@/lib/accounting/transactionSearch";
 import type { AccountingData, ExpenseCategory } from "@/lib/accounting/types";
 
+import type { PlanTarget } from "./planNavigation";
 import { EmptyState, PrimaryButton, SectionCard, SectionHeading, SecondaryButton, StatusPill } from "./ui";
 
 type DashboardProps = {
   data: AccountingData;
   onNavigate: (area: "record" | "accounts" | "activity" | "plan" | "reviews") => void;
+  onOpenPlan: (target: PlanTarget) => void;
   onShowTransactions: (scope: TransactionScope) => void;
   onWeeklyReview: () => void;
 };
 
-export default function Dashboard({ data, onNavigate, onShowTransactions, onWeeklyReview }: DashboardProps) {
+export default function Dashboard({ data, onNavigate, onOpenPlan, onShowTransactions, onWeeklyReview }: DashboardProps) {
   const today = todayIso();
   const month = today.slice(0, 7);
   const position = currentFinancialPosition(data, today);
@@ -47,7 +49,7 @@ export default function Dashboard({ data, onNavigate, onShowTransactions, onWeek
       <section className="overflow-hidden rounded-[2rem] bg-[#020b24] p-6 text-white shadow-sm sm:p-8">
         <div className="grid gap-5 lg:grid-cols-[1.2fr_0.8fr] lg:items-start">
           <div>
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-sky-300">{safe.isCalculated ? `Safe to spend through ${formatDate(safe.horizonDate)}` : "Cash available today"}</p>
+            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-sky-300">{safe.isCalculated ? `Safe to spend through ${formatDate(safe.horizonDate)}` : "Cash on hand"}</p>
             {safe.isCalculated ? (
               <p className={`mt-3 text-4xl font-semibold tracking-tight sm:text-5xl ${safe.safeToSpend < 0 ? "text-amber-300" : "text-white"}`}>{formatCurrency(safe.safeToSpend)}</p>
             ) : (
@@ -56,7 +58,7 @@ export default function Dashboard({ data, onNavigate, onShowTransactions, onWeek
             <p className="mt-3 max-w-xl text-sm leading-6 text-slate-300">{safe.isCalculated ? (safe.usesNextIncomeDate
               ? "Based on the cash you have and the bills and spending you’ve recorded through payday."
               : "Uses month-end because there’s no future income date in your plan.") : safe.incompleteReason}</p>
-            <button type="button" onClick={() => onNavigate("plan")} className="mt-2 min-h-11 text-sm font-semibold text-sky-300 underline decoration-sky-500 underline-offset-4">{safe.isCalculated ? "Open the plan" : "Review my plan"}</button>
+            <button type="button" onClick={() => safe.isCalculated ? onNavigate("plan") : onOpenPlan("essentials")} className="mt-2 min-h-11 text-sm font-semibold text-sky-300 underline decoration-sky-500 underline-offset-4">{safe.isCalculated ? "Open the plan" : "Review my plan"}</button>
           </div>
           {safe.isCalculated && (
             <div>
@@ -81,11 +83,11 @@ export default function Dashboard({ data, onNavigate, onShowTransactions, onWeek
 
       {!hasPlan && (
         <SectionCard tone="blue">
-          <SectionHeading eyebrow="Finish setup" title="Turn cash on hand into a useful spending guardrail" description="Your opening balances are saved. Complete the remaining foundations so Cash Control can calculate what is genuinely available." action={<PrimaryButton type="button" onClick={() => onNavigate("plan")}>Build my plan</PrimaryButton>} />
+          <SectionHeading eyebrow="Plan setup" title="What your cash needs to cover" description="Add your essential spending and bills, then confirm your plan to see safe-to-spend." />
           <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <SetupItem label="Cash balances" complete={data.assetAccounts.length > 0} />
             <SetupItem label="Expected income" complete={plan.expectedIncome > 0 || Boolean(data.profile?.nextIncomeAmount)} />
-            <SetupItem label="Bills and needs" complete={(data.obligations?.length ?? 0) > 0 || Object.values(plan.categoryBudgets).some((value) => (value ?? 0) > 0)} />
+            <SetupItem label="Essential spending reviewed" complete={Boolean(plan.essentialsReviewed)} />
             <SetupItem label="Savings or cushion" complete={plan.plannedSavings > 0 || plan.safetyBuffer > 0 || (data.goals?.length ?? 0) > 0} />
           </div>
         </SectionCard>
@@ -126,11 +128,13 @@ export default function Dashboard({ data, onNavigate, onShowTransactions, onWeek
 
       <div className="grid gap-6 lg:grid-cols-2">
         <SectionCard>
-          <SectionHeading eyebrow="Coming up" title="Bills and required payments" action={<SecondaryButton type="button" onClick={() => onNavigate("plan")}>Manage plan</SecondaryButton>} />
+          <SectionHeading eyebrow="Coming up" title="Bills and required payments" action={<SecondaryButton type="button" onClick={() => onOpenPlan("add-bill")}>Add a bill</SecondaryButton>} />
           {upcoming.length === 0 ? <div className="mt-5"><EmptyState title="No unpaid bills in view" description="Add required payments to keep their amounts and due dates visible." /></div> : <div className="mt-5 space-y-2">{upcoming.map((bill) => (
-            <div key={bill.key} className="flex items-center justify-between rounded-xl bg-white px-4 py-3 text-sm">
-              <div>
-                <p className="font-medium text-[#020b24]">{bill.obligation.name}</p>
+            <div key={bill.key} className="flex items-center justify-between gap-3 rounded-xl bg-white px-4 py-3 text-sm">
+              <div className="min-w-0">
+                <button type="button" aria-label={`${bill.obligation.name}, due ${formatDate(bill.dueDate)}`}
+                  onClick={() => onOpenPlan(`bill-${bill.obligation.id}`)}
+                  className="min-h-11 text-left font-medium wrap-anywhere text-sky-800 underline underline-offset-4">{bill.obligation.name}</button>
                 <p className="text-xs text-slate-500">{bill.dueDate < today ? "Overdue" : "Due"} {formatDate(bill.dueDate)}{bill.pending > 0 ? ` · ${formatCurrency(bill.pending)} pending` : ""}</p>
               </div>
               <span className="font-semibold text-[#020b24]">{formatCurrency(bill.remaining)}</span>
@@ -151,7 +155,7 @@ function DarkMetric({ label, value }: { label: string; value: number }) { return
 function LightMetric({ label, value, detail }: { label: string; value: number; detail?: string }) { return <div className="rounded-2xl bg-white p-4"><p className="text-xs text-slate-500">{label}</p><p className="mt-1 text-lg font-semibold text-[#020b24]">{formatCurrency(value)}</p>{detail && <p className="mt-1 text-xs text-slate-500">{detail}</p>}</div>; }
 function FoundationCard({ label, value, detail }: { label: string; value: number; detail: string }) { return <div className="rounded-2xl border border-slate-200 bg-white p-4"><p className="text-xs font-semibold uppercase tracking-wide text-sky-700">{label}</p><p className="mt-2 text-2xl font-semibold text-[#020b24]">{formatCurrency(value)}</p><p className="mt-1 text-xs leading-5 text-slate-500">{detail}</p></div>; }
 function PositionList({ title, empty, items }: { title: string; empty: string; items: Array<{ id: string; name: string; balance: number }> }) { return <div className="rounded-2xl bg-white p-4"><h3 className="text-sm font-semibold text-[#020b24]">{title}</h3>{items.length === 0 ? <p className="mt-3 text-sm text-slate-500">{empty}</p> : <dl className="mt-3 space-y-2">{items.map((item) => <div key={item.id} className="flex items-center justify-between gap-4 text-sm"><dt className="text-slate-600">{item.name}</dt><dd className="font-semibold text-[#020b24]">{formatCurrency(item.balance)}</dd></div>)}</dl>}</div>; }
-function SetupItem({ label, complete }: { label: string; complete: boolean }) { return <div className="flex items-center gap-3 rounded-xl bg-white px-4 py-3 text-sm"><span aria-hidden="true" className={`flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold ${complete ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800"}`}>{complete ? "✓" : "·"}</span><span className="font-medium text-[#020b24]">{label}</span></div>; }
+function SetupItem({ label, complete }: { label: string; complete: boolean }) { return <div className="flex items-center gap-3 rounded-xl bg-white px-4 py-3 text-sm"><span aria-hidden="true" className={`flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${complete ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800"}`}>{complete ? "✓" : "·"}</span><span className="font-medium text-[#020b24]">{label}<span className="sr-only">{complete ? " complete" : " incomplete"}</span></span></div>; }
 function AttentionRow({ label, value, action }: { label: string; value: number; action: () => void }) { return <button type="button" onClick={action} className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 text-left text-sm transition hover:border-sky-300"><span className="text-slate-600">{label}</span><span className={`font-semibold ${value > 0 ? "text-amber-800" : "text-[#020b24]"}`}>{value}</span></button>; }
 
 function buildInsight({ available, pending, uncategorized, overBudget, topCategory, topAmount, hasPlan }: { available: number; pending: number; uncategorized: number; overBudget: number; topCategory?: ExpenseCategory; topAmount?: number; hasPlan: boolean }): string {

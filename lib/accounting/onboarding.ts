@@ -31,6 +31,7 @@ export type OnboardingValues = {
   debtBalance: string;
   minimumPayment: string;
   debtDueDay: string;
+  essentialsReviewed: boolean;
 };
 
 export function buildOnboardingData(values: OnboardingValues, today: string): AccountingData {
@@ -112,7 +113,7 @@ export function buildOnboardingData(values: OnboardingValues, today: string): Ac
     }] : [],
     monthlyPlans: [{
       month,
-      essentialsReviewed: amount(values.groceries) > 0 || amount(values.transportation) > 0,
+      essentialsReviewed: values.essentialsReviewed,
       expectedIncome: amount(values.expectedIncome),
       categoryBudgets,
       categoryBudgetCadences: {

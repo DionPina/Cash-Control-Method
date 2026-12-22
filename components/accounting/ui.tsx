@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
+import type { ButtonHTMLAttributes, ComponentPropsWithRef, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
 import { useId } from "react";
 import { parseNonNegativeAmount } from "@/lib/accounting/format";
 
@@ -82,11 +82,12 @@ export function Field({
 export const inputClass =
   "w-full rounded-xl border border-[#d9cdb7] bg-white px-3 py-2.5 text-base text-[#020b24] outline-none transition focus:border-sky-600 focus:ring-2 focus:ring-sky-200 disabled:cursor-not-allowed disabled:bg-slate-100 md:text-sm";
 
-export function TextInput(props: InputHTMLAttributes<HTMLInputElement>) {
+export function TextInput(props: ComponentPropsWithRef<"input">) {
   return <input {...props} className={`${inputClass} ${props.className ?? ""}`} />;
 }
 
-export function MoneyTextInput({ value, onChange, placeholder = "0.00" }: {
+export function MoneyTextInput({ id, value, onChange, placeholder = "0.00" }: {
+  id?: string;
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
@@ -94,7 +95,7 @@ export function MoneyTextInput({ value, onChange, placeholder = "0.00" }: {
   const errorId = useId();
   const invalid = parseNonNegativeAmount(value) === null;
   return <>
-    <TextInput inputMode="decimal" value={value} onChange={(event) => onChange(event.target.value)}
+    <TextInput id={id} inputMode="decimal" value={value} onChange={(event) => onChange(event.target.value)}
       placeholder={placeholder} aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined} />
     {invalid && <span id={errorId} className="mt-1 block text-xs text-rose-700">Enter a nonnegative amount with up to two decimal places.</span>}
   </>;

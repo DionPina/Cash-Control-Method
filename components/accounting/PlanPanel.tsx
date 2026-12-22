@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { EXPENSE_CATEGORIES, getLabel } from "@/lib/accounting/constants";
 import { formatDate, formatMonth, startOfMonth, todayIso } from "@/lib/accounting/dates";
@@ -19,6 +19,7 @@ import type {
   StudentProfile,
 } from "@/lib/accounting/types";
 
+import type { PlanFocus, PlanTarget } from "./planNavigation";
 import {
   DangerButton,
   Field,
@@ -57,9 +58,20 @@ const cadenceOptions: Array<{ value: BudgetCadence; label: string }> = [
   { value: "semester", label: "per semester" },
   { value: "one-time", label: "one time" },
 ];
+const essentialEstimates = ["groceries", "gas-transportation", "utilities"] as const;
+
+function focusPlanField(target: PlanTarget) {
+  const element = document.getElementById(`plan-${target}`);
+  if (!element) return;
+  const disclosure = element.closest("details");
+  if (disclosure) disclosure.open = true;
+  element.focus({ preventScroll: true });
+  element.scrollIntoView({ block: "center", behavior: "instant" });
+}
 
 export default function PlanPanel({
   data,
+  focusRequest,
   onSavePlan,
   saveStatus,
   onSaveObligation,
@@ -68,6 +80,7 @@ export default function PlanPanel({
   onDeleteGoal,
 }: {
   data: AccountingData;
+  focusRequest: PlanFocus | null;
   onSavePlan: (plan: MonthlyPlan, profile: StudentProfile) => boolean;
   saveStatus: "saved" | "saving" | "unsaved";
   onSaveObligation: (obligation: Obligation) => boolean;
@@ -83,6 +96,14 @@ export default function PlanPanel({
   const [nextIncomeAmount, setNextIncomeAmount] = useState(data.profile?.nextIncomeAmount ?? 0);
   const [saveRequested, setSaveRequested] = useState(false);
   const [invalidAmounts, setInvalidAmounts] = useState<Record<string, boolean>>({});
+  const lastFocus = useRef<PlanFocus | null>(null);
+  const missingEstimate = essentialEstimates.find((category) => plan.categoryBudgets[category] === undefined);
+  const essentialsTarget = missingEstimate ? `estimate-${missingEstimate}` as const : "confirm";
+  useEffect(() => {
+    if (!focusRequest || focusRequest === lastFocus.current) return;
+    lastFocus.current = focusRequest;
+    focusPlanField(focusRequest.target === "essentials" ? essentialsTarget : focusRequest.target);
+  }, [focusRequest, essentialsTarget]);
   const monthly = useMemo(
     () => generatePeriodReport(data, startOfMonth(today), today),
     [data, today],
@@ -132,6 +153,14 @@ export default function PlanPanel({
         description="Plan once, then let recorded transactions update your progress automatically. You can adjust future choices without changing what actually happened."
       />
 
+      <div className="flex flex-wrap gap-2" aria-label="Jump to plan fields" role="group">
+        <SecondaryButton type="button" className="min-h-11" onClick={() => focusPlanField("add-bill")}>Add a bill</SecondaryButton>
+        <SecondaryButton type="button" className="min-h-11" onClick={() => focusPlanField(essentialsTarget)}>
+          {missingEstimate ? `Estimate ${getLabel(EXPENSE_CATEGORIES, missingEstimate).toLowerCase()}` : "Confirm essentials"}
+        </SecondaryButton>
+        <SecondaryButton type="button" className="min-h-11" onClick={() => focusPlanField("income-date")}>Set next income date</SecondaryButton>
+      </div>
+
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <PlanMetric label="Unprotected cash + expected" value={totalResources} />
         <PlanMetric label="Expenses still planned" value={progress.plannedExpensesRemaining + progress.uncoveredRequiredPayments} />
@@ -145,7 +174,7 @@ export default function PlanPanel({
 
       <SectionCard tone="navy">
         <p className="text-[0.7rem] font-semibold uppercase tracking-[0.2em] text-sky-300">Near-term guardrail</p>
-        <h3 className="mt-1 text-xl font-semibold text-white md:text-2xl">{safe.isCalculated ? `Safe to spend through ${formatDate(safe.horizonDate)}` : "Safe to spend: Not yet calculated"}</h3>
+        <h3 id="plan-guardrail" tabIndex={-1} className="mt-1 text-xl font-semibold text-white md:text-2xl">{safe.isCalculated ? `Safe to spend through ${formatDate(safe.horizonDate)}` : "Safe to spend: Not yet calculated"}</h3>
         <p className="mt-1 text-sm text-slate-300">{safe.isCalculated
           ? (safe.usesNextIncomeDate ? "Uses your plan through your next expected income date." : "No future income date is saved, so this uses the end of the month.")
           : safe.incompleteReason}</p>
@@ -177,7 +206,7 @@ export default function PlanPanel({
         </div>
 
         <div className="mt-6 grid gap-5 border-t border-[#decfb0] pt-6 sm:grid-cols-2">
-          <Field label="Next expected income date" helper="This sets the horizon for the safe-to-spend guardrail."><TextInput type="date" value={nextIncomeDate} onChange={(event) => { setNextIncomeDate(event.target.value); setSaveRequested(false); }} /></Field>
+          <Field label="Next expected income date" helper="This sets the horizon for the safe-to-spend guardrail."><TextInput id="plan-income-date" type="date" value={nextIncomeDate} onChange={(event) => { setNextIncomeDate(event.target.value); setSaveRequested(false); }} /></Field>
           <Field label="Next expected income amount" helper="For context only; safe-to-spend does not count it before it arrives."><MoneyInput value={nextIncomeAmount} onChange={(value) => updateMoney("nextIncomeAmount", value, setNextIncomeAmount)} /></Field>
         </div>
 
@@ -186,14 +215,14 @@ export default function PlanPanel({
           <p className="mt-1 text-sm text-slate-600">Use the frequency that is easiest to estimate. Weekly amounts stay weekly here and are converted only when a monthly total needs them.</p>
           <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {coreCategories.map((category) => (
-              <BudgetField key={category.value} label={category.label} value={plan.categoryBudgets[category.value] ?? 0} cadence={plan.categoryBudgetCadences?.[category.value] ?? "monthly"} onAmount={(value) => updateCategory(category.value, value)} onCadence={(value) => updateCadence(category.value, value)} />
+              <BudgetField key={category.value} category={category.value} label={category.label} value={plan.categoryBudgets[category.value] ?? 0} cadence={plan.categoryBudgetCadences?.[category.value] ?? "monthly"} onAmount={(value) => updateCategory(category.value, value)} onCadence={(value) => updateCadence(category.value, value)} />
             ))}
           </div>
           <details className="mt-5 rounded-2xl border border-[#decfb0] bg-white p-4">
             <summary className="cursor-pointer text-sm font-semibold text-[#020b24]">Add more spending categories</summary>
             <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {additionalCategories.map((category) => (
-                <BudgetField key={category.value} label={category.label} value={plan.categoryBudgets[category.value] ?? 0} cadence={plan.categoryBudgetCadences?.[category.value] ?? "monthly"} onAmount={(value) => updateCategory(category.value, value)} onCadence={(value) => updateCadence(category.value, value)} />
+                <BudgetField key={category.value} category={category.value} label={category.label} value={plan.categoryBudgets[category.value] ?? 0} cadence={plan.categoryBudgetCadences?.[category.value] ?? "monthly"} onAmount={(value) => updateCategory(category.value, value)} onCadence={(value) => updateCadence(category.value, value)} />
               ))}
             </div>
           </details>
@@ -201,7 +230,7 @@ export default function PlanPanel({
 
         <div className="mt-8 flex flex-wrap items-center gap-3 border-t border-[#decfb0] pt-6">
           <label className="flex w-full items-start gap-2 text-sm text-slate-700">
-            <input type="checkbox" className="mt-0.5 h-4 w-4" checked={plan.essentialsReviewed ?? false} onChange={(event) => {
+            <input id="plan-confirm" type="checkbox" className="mt-0.5 h-4 w-4" checked={plan.essentialsReviewed ?? false} onChange={(event) => {
               const essentialsReviewed = event.target.checked;
               setPlan((current) => ({ ...current, essentialsReviewed }));
               setSaveRequested(false);
@@ -236,7 +265,11 @@ export default function PlanPanel({
               return (
                 <div key={item.category} className="rounded-2xl border border-[#decfb0] bg-white p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                    <span className="font-medium text-[#020b24]">{getLabel(EXPENSE_CATEGORIES, item.category)}</span>
+                    {planCategories.some((category) => category.value === item.category) ? (
+                      <button type="button" className="min-h-11 font-medium text-sky-800 underline underline-offset-4"
+                        aria-label={`Adjust ${getLabel(EXPENSE_CATEGORIES, item.category)} estimate`}
+                        onClick={() => focusPlanField(`estimate-${item.category}`)}>{getLabel(EXPENSE_CATEGORIES, item.category)}</button>
+                    ) : <span className="font-medium text-[#020b24]">{getLabel(EXPENSE_CATEGORIES, item.category)}</span>}
                     <span className={item.remaining < 0 ? "font-semibold text-amber-800" : "text-slate-600"}>
                       {formatCurrency(item.actual)} of {formatCurrency(item.planned)} · {item.remaining >= 0 ? `${formatCurrency(item.remaining)} remaining` : `${formatCurrency(Math.abs(item.remaining))} more than planned`}
                     </span>
@@ -250,21 +283,21 @@ export default function PlanPanel({
       </SectionCard>
 
       <div className="grid gap-6 xl:grid-cols-2">
-        <ObligationsCard obligations={data.obligations ?? []} onSave={onSaveObligation} onDelete={onDeleteObligation} />
+        <ObligationsCard obligations={data.obligations ?? []} transactions={data.transactions} onSave={onSaveObligation} onDelete={onDeleteObligation} />
         <GoalsCard goals={data.goals ?? []} accounts={data.assetAccounts} onSave={onSaveGoal} onDelete={onDeleteGoal} />
       </div>
     </div>
   );
 }
 
-function MoneyInput({ value, onChange }: { value: number; onChange: (value: string) => void }) {
+function MoneyInput({ id, value, onChange }: { id?: string; value: number; onChange: (value: string) => void }) {
   const [raw, setRaw] = useState(value ? String(value) : "");
-  return <MoneyTextInput value={raw} onChange={(next) => { setRaw(next); onChange(next); }} />;
+  return <MoneyTextInput id={id} value={raw} onChange={(next) => { setRaw(next); onChange(next); }} />;
 }
 
 
-function BudgetField({ label, value, cadence, onAmount, onCadence }: { label: string; value: number; cadence: BudgetCadence; onAmount: (value: string) => void; onCadence: (value: BudgetCadence) => void }) {
-  return <div><Field label={label}><MoneyInput value={value} onChange={onAmount} /></Field><SelectInput aria-label={`${label} frequency`} className="mt-2" value={cadence} onChange={(event) => onCadence(event.target.value as BudgetCadence)}>{cadenceOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</SelectInput></div>;
+function BudgetField({ category, label, value, cadence, onAmount, onCadence }: { category: ExpenseCategory; label: string; value: number; cadence: BudgetCadence; onAmount: (value: string) => void; onCadence: (value: BudgetCadence) => void }) {
+  return <div><Field label={label}><MoneyInput id={`plan-estimate-${category}`} value={value} onChange={onAmount} /></Field><SelectInput aria-label={`${label} frequency`} className="mt-2" value={cadence} onChange={(event) => onCadence(event.target.value as BudgetCadence)}>{cadenceOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</SelectInput></div>;
 }
 
 function PlanMetric({ label, value, warning = false }: { label: string; value: number; warning?: boolean }) {
@@ -275,62 +308,105 @@ function GuardrailItem({ label, value, subtract = false }: { label: string; valu
   return <div className="rounded-2xl bg-white/10 p-3"><p className="text-xs text-slate-300">{subtract ? "− " : ""}{label}</p><p className="mt-1 font-semibold text-white">{formatCurrency(value)}</p></div>;
 }
 
-function ObligationsCard({ obligations, onSave, onDelete }: { obligations: Obligation[]; onSave: (item: Obligation) => boolean; onDelete: (id: string) => void }) {
-  const [name, setName] = useState("");
-  const [amount, setAmount] = useState("");
-  const [dueDay, setDueDay] = useState("1");
-  const [firstMonth, setFirstMonth] = useState(todayIso().slice(0, 7));
-  const [category, setCategory] = useState<ExpenseCategory>("rent-housing");
-  const [editingStart, setEditingStart] = useState<{ id: string; month: string } | null>(null);
+function ObligationsCard({ obligations, transactions, onSave, onDelete }: {
+  obligations: Obligation[];
+  transactions: AccountingData["transactions"];
+  onSave: (item: Obligation) => boolean;
+  onDelete: (id: string) => void;
+}) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const earliestMatchedMonth = editingId ? transactions.reduce<string | undefined>((earliest, entry) => {
+    if (entry.type !== "expense" || entry.billPayment?.obligationId !== editingId) return earliest;
+    const month = entry.billPayment.month;
+    return !earliest || month < earliest ? month : earliest;
+  }, undefined) : undefined;
 
   return (
     <SectionCard>
-      <SectionHeading eyebrow="Coming up" title="Bills and required payments" description="When you record or edit an expense, match it to the bill and month it pays." />
+      <SectionHeading eyebrow="Coming up" title="Bills and required payments" description="When recording a purchase, open Purchase details to match it to a bill and billing month." />
       <div className="mt-5 space-y-2">
         {obligations.map((item) => (
-          <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white px-4 py-3 text-sm">
+          <div key={item.id} id={`plan-bill-${item.id}`} tabIndex={-1} role="group" aria-label={item.name}
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white px-4 py-3 text-sm focus:outline-2 focus:outline-sky-600">
             <div>
               <p className="font-medium text-[#020b24]">{item.name}</p>
               <p className="text-xs text-slate-500">Day {item.dueDay} · {getLabel(EXPENSE_CATEGORIES, item.category)}{item.firstMonth ? ` · Starts ${item.firstMonth}` : ""}</p>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <span className="font-semibold">{formatCurrency(item.amount)}</span>
-              <SecondaryButton type="button" onClick={() => setEditingStart({ id: item.id, month: item.firstMonth ?? todayIso().slice(0, 7) })}>Edit start month</SecondaryButton>
-              <DangerButton type="button" className="!px-3 !py-1.5" onClick={() => {
+              <SecondaryButton type="button" disabled={Boolean(editingId)} onClick={() => setEditingId(item.id)}>Edit bill</SecondaryButton>
+              <DangerButton type="button" className="!px-3 !py-1.5" disabled={editingId === item.id} onClick={() => {
                 if (window.confirm(`Stop tracking ${item.name}? Transactions will stay in the ledger and their bill links will be removed.`)) onDelete(item.id);
               }}>Remove</DangerButton>
             </div>
-            {editingStart?.id === item.id && (
-              <div className="w-full space-y-3 border-t border-slate-200 pt-3">
-                <Field label="First month to track" helper="Earlier months will count as unpaid until you match their payments.">
-                  <TextInput type="month" value={editingStart.month} onChange={(event) => setEditingStart({ id: item.id, month: event.target.value })} />
-                </Field>
-                <div className="flex gap-2">
-                  <PrimaryButton type="button" disabled={!isBillMonth(editingStart.month)} onClick={() => {
-                    if (onSave({ ...item, firstMonth: editingStart.month })) setEditingStart(null);
-                  }}>Save start month</PrimaryButton>
-                  <SecondaryButton type="button" onClick={() => setEditingStart(null)}>Cancel</SecondaryButton>
-                </div>
-              </div>
+            {editingId === item.id && (
+              <BillForm item={item} earliestMatchedMonth={earliestMatchedMonth} onSave={onSave} onClose={() => {
+                setEditingId(null);
+                focusPlanField(`bill-${item.id}`);
+              }} />
             )}
           </div>
         ))}
       </div>
-      <div className="mt-5 grid gap-3 sm:grid-cols-2">
-        <Field label="Payment name"><TextInput value={name} onChange={(event) => setName(event.target.value)} placeholder="Phone bill" /></Field>
-        <Field label="Amount"><MoneyTextInput value={amount} onChange={setAmount} /></Field>
-        <Field label="Due day"><SelectInput value={dueDay} onChange={(event) => setDueDay(event.target.value)}>{Array.from({ length: 31 }, (_, index) => <option key={index + 1} value={index + 1}>Day {index + 1}</option>)}</SelectInput></Field>
-        <Field label="First billing month" helper="Choose the first month you want to track for this bill."><TextInput type="month" value={firstMonth} onChange={(event) => setFirstMonth(event.target.value)} /></Field>
-        <Field label="Category"><SelectInput value={category} onChange={(event) => setCategory(event.target.value as ExpenseCategory)}>{planCategories.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</SelectInput></Field>
-      </div>
-      <PrimaryButton type="button" className="mt-4" disabled={!isBillMonth(firstMonth) || !name.trim() || !(Number(parseNonNegativeAmount(amount)) > 0)} onClick={() => {
-        const parsed = parseNonNegativeAmount(amount);
-        if (!parsed) return;
-        if (!onSave({ id: createId("obligation"), name: name.trim(), amount: parsed, dueDay: Number(dueDay), category, firstMonth })) return;
-        setName("");
-        setAmount("");
-      }}>Add payment</PrimaryButton>
+      <BillForm onSave={onSave} />
     </SectionCard>
+  );
+}
+
+function BillForm({ item, earliestMatchedMonth, onSave, onClose }: {
+  item?: Obligation;
+  earliestMatchedMonth?: string;
+  onSave: (item: Obligation) => boolean;
+  onClose?: () => void;
+}) {
+  const [name, setName] = useState(item?.name ?? "");
+  const [amount, setAmount] = useState(item ? String(item.amount) : "");
+  const [dueDay, setDueDay] = useState(String(item?.dueDay ?? 1));
+  const [firstMonth, setFirstMonth] = useState(item?.firstMonth ?? todayIso().slice(0, 7));
+  const [category, setCategory] = useState<ExpenseCategory>(item?.category ?? "rent-housing");
+  const nameInput = useRef<HTMLInputElement>(null);
+  const parsed = parseNonNegativeAmount(amount);
+  const skipsPayment = Boolean(earliestMatchedMonth && firstMonth > earliestMatchedMonth);
+  const canSave = Boolean(parsed && name.trim() && isBillMonth(firstMonth) && !skipsPayment);
+
+  useEffect(() => {
+    if (item) nameInput.current?.focus();
+  }, [item]);
+
+  return (
+    <form aria-label={item ? `Edit ${item.name}` : "Add bill"} noValidate
+      className={item ? "w-full space-y-3 border-t border-slate-200 pt-3" : "mt-5 space-y-4"}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!canSave || !parsed) return;
+        if (!onSave({ id: item?.id ?? createId("obligation"), name: name.trim(), amount: parsed, dueDay: Number(dueDay), category, firstMonth })) return;
+        if (onClose) onClose();
+        else { setName(""); setAmount(""); }
+      }}>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Payment name"><TextInput ref={nameInput} id={item ? undefined : "plan-add-bill"} value={name} onChange={(event) => setName(event.target.value)} placeholder="Phone bill" /></Field>
+        {earliestMatchedMonth ? (
+          <p className="text-sm text-slate-600 sm:col-span-2">Matched payments keep the tracked amount, due day, and category for this bill.</p>
+        ) : <>
+          <Field label="Amount" helper={item ? "Applies to all tracked months for this bill." : undefined}><MoneyTextInput value={amount} onChange={setAmount} /></Field>
+          <Field label="Due day"><SelectInput value={dueDay} onChange={(event) => setDueDay(event.target.value)}>{Array.from({ length: 31 }, (_, index) => <option key={index + 1} value={index + 1}>Day {index + 1}</option>)}</SelectInput></Field>
+          <Field label="Category">
+            <SelectInput value={category} onChange={(event) => setCategory(event.target.value as ExpenseCategory)}>
+              {EXPENSE_CATEGORIES.filter((option) => planCategories.includes(option) || option.value === category).map((option) =>
+                <option key={option.value} value={option.value}>{option.label}</option>)}
+            </SelectInput>
+          </Field>
+        </>}
+        <Field label="First billing month" helper={item ? "Earlier months count as unpaid until you match their payments." : "Choose the first month you want to track for this bill."}>
+          <TextInput type="month" max={earliestMatchedMonth} aria-invalid={skipsPayment || undefined} value={firstMonth} onChange={(event) => setFirstMonth(event.target.value)} />
+        </Field>
+      </div>
+      {skipsPayment && <p role="alert" className="text-sm text-rose-800">Choose a start month that includes the earliest matched payment, {formatMonth(`${earliestMatchedMonth}-01`)}.</p>}
+      <div className="flex flex-wrap gap-2">
+        <PrimaryButton type="submit" className="min-h-11" disabled={!canSave}>{item ? "Save bill" : "Add payment"}</PrimaryButton>
+        {onClose && <SecondaryButton type="button" className="min-h-11" onClick={onClose}>Cancel</SecondaryButton>}
+      </div>
+    </form>
   );
 }
 

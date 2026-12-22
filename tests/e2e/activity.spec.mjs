@@ -12,15 +12,16 @@ const fixtures = [
 
 async function openWorkspace(page, path = "/", options = {}) {
   await page.clock.setFixedTime(new Date(2026, 1, 10, 12));
-  await page.addInitScript(({ account, transactions, monthlyPlans }) => {
+  await page.addInitScript(({ account, transactions, monthlyPlans, obligations, profile }) => {
     if (sessionStorage.getItem("activitySeeded")) return;
     sessionStorage.setItem("activitySeeded", "true");
     localStorage.setItem("cash-control-accounting:v1", JSON.stringify({
       version: 1,
-      profile: { onboardingComplete: true, priorities: [] },
+      profile: { onboardingComplete: true, priorities: [], ...profile },
       assetAccounts: [account],
       liabilityAccounts: [],
       monthlyPlans,
+      obligations,
       transactions: transactions.map((entry) => ({
         ...entry,
         type: "expense",
@@ -29,7 +30,8 @@ async function openWorkspace(page, path = "/", options = {}) {
         createdAt: `${entry.date}T12:00:00Z`,
       })),
     }));
-  }, { account, transactions: options.transactions ?? fixtures, monthlyPlans: options.monthlyPlans ?? [] });
+  }, { account, transactions: options.transactions ?? fixtures, monthlyPlans: options.monthlyPlans ?? [],
+    obligations: options.obligations ?? [], profile: options.profile ?? {} });
   await page.goto(path);
 }
 
@@ -171,4 +173,83 @@ test("monthly comparison fits a phone and keeps the selected month across views"
   await expect(month).toHaveValue("2026-01");
   await page.getByRole("button", { name: "Next →", exact: true }).click();
   await expect(groceries).toBeVisible();
+});
+
+test("Plan shortcuts focus the estimate, new bill field, or exact existing bill", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openWorkspace(page, "/", {
+    obligations: [{ id: "phone", name: "Phone bill", amount: 30, dueDay: 15, category: "phone-internet", firstMonth: "2026-02" }],
+  });
+  await page.getByRole("button", { name: "Review my plan" }).click();
+  const plan = page.getByRole("region", { name: "Plan view" });
+  const groceries = plan.getByRole("textbox", { name: "Groceries", exact: true });
+  await expect(groceries).toBeFocused();
+  await groceries.fill("25");
+  await plan.getByRole("button", { name: "Add a bill", exact: true }).click();
+  await expect(plan.getByRole("textbox", { name: "Payment name" })).toBeFocused();
+  await page.getByRole("link", { name: "Today", exact: true }).click();
+  await page.getByRole("button", { name: "Phone bill, due Feb 15, 2026", exact: true }).click();
+  const bill = plan.getByRole("group", { name: "Phone bill", exact: true });
+  await expect(bill).toBeFocused();
+  await expect(groceries).toHaveValue("25");
+  await bill.getByRole("button", { name: "Edit bill" }).click();
+  const editBill = bill.getByRole("form", { name: "Edit Phone bill" });
+  await expect(editBill.getByRole("textbox", { name: "Payment name", exact: true })).toBeFocused();
+  await editBill.getByRole("textbox", { name: /^Amount/ }).fill("36.50");
+  await editBill.getByRole("button", { name: "Save bill" }).click();
+  await expect(bill).toContainText("$36.50");
+  await plan.getByRole("button", { name: "Set next income date" }).click();
+  await expect(plan.getByLabel(/^Next expected income date/)).toBeFocused();
+});
+
+test("a phone purchase can be recorded without opening the extra fields", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await openWorkspace(page, "/?view=record#app");
+  const record = page.getByRole("region", { name: "Record view" });
+  await expect(record.getByRole("combobox", { name: "Transaction type" })).toHaveValue("expense");
+  await expect(record.getByRole("combobox", { name: "Payment account" })).toHaveValue("asset:cash");
+  await expect(record.getByRole("textbox", { name: "Note (optional)" })).toHaveCount(0);
+  await record.getByRole("textbox", { name: "Description", exact: true }).fill("Campus coffee");
+  const amount = record.getByRole("textbox", { name: "Amount", exact: true });
+  await amount.fill("3.25");
+  const details = record.locator("summary").filter({ hasText: /^Purchase details/ });
+  await details.click();
+  const date = record.getByLabel("Date", { exact: true });
+  await date.fill("");
+  await details.click();
+  await amount.press("Enter");
+  await expect(record.getByRole("alert")).toContainText("Enter a valid transaction date.");
+  await expect(date).toBeVisible();
+  await date.fill("2026-02-10");
+  await amount.press("Enter");
+  await expect(record.getByRole("status")).toHaveText("Transaction added to the ledger.");
+  await page.getByRole("link", { name: "Activity", exact: true }).click();
+  await expect(page.getByRole("list", { name: "Transactions" }).getByRole("listitem").filter({ hasText: "Campus coffee" })).toContainText("$3.25");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+});
+
+test("weekly review puts current cash and due bills first and links to the bill in Plan", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openWorkspace(page, "/?view=reviews&period=weekly#app", {
+    profile: { guardrailReady: true, nextIncomeDate: "2026-02-20" },
+    transactions: [fixtures[0], {
+      ...fixtures[1], id: "phone-payment", amount: 10, category: "phone-internet",
+      billPayment: { obligationId: "phone", month: "2026-02" },
+    }],
+    monthlyPlans: [{ month: "2026-02", essentialsReviewed: true, expectedIncome: 0, categoryBudgets: {}, plannedDebtPayment: 0, plannedSavings: 0, safetyBuffer: 0 }],
+    obligations: [
+      { id: "phone", name: "Phone bill", amount: 30, dueDay: 15, category: "phone-internet", firstMonth: "2026-02" },
+      { id: "internet", name: "Internet bill", amount: 40, dueDay: 25, category: "phone-internet", firstMonth: "2026-02" },
+    ],
+  });
+  const review = page.getByRole("region", { name: "Review view" });
+  await expect(review.getByRole("heading", { name: "Safe to spend through Feb 20, 2026" })).toBeVisible();
+  await expect(review.getByText("$201.50", { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(review.getByText("$10.00 pending", { exact: true })).toBeVisible();
+  await expect(review.getByRole("button", { name: /^Internet bill,/ })).toHaveCount(0);
+  await review.getByRole("button", { name: "← Previous", exact: true }).click();
+  await expect(review.getByRole("heading", { name: "Bills due before payday" })).toHaveCount(0);
+  await review.getByRole("button", { name: "Next →", exact: true }).click();
+  await review.getByRole("button", { name: "Review Phone bill" }).click();
+  await expect(page.getByRole("group", { name: "Phone bill", exact: true })).toBeFocused();
 });

@@ -71,7 +71,8 @@ test("an account holding a goal stays saved after an attempted deletion", async 
 test("confirm a plan, match a partial payment and verify the guardrail after reload", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openWithRecords(page, JSON.stringify(legacy));
-  await expect(page.getByText("Safe to spend: Not yet calculated", { exact: true })).toBeVisible();
+  const dashboard = page.getByRole("region", { name: "Today view" });
+  await expect(dashboard.getByText("Safe to spend: Not yet calculated", { exact: true }).filter({ visible: true })).toBeVisible();
   await page.getByRole("navigation", { name: "Cash Control application" })
     .getByRole("link", { name: "Plan", exact: true }).click();
   const cushion = page.getByRole("textbox", { name: /^Cash cushion/ });
@@ -91,6 +92,7 @@ test("confirm a plan, match a partial payment and verify the guardrail after rel
   await page.getByRole("textbox", { name: "Description", exact: true }).fill("Partial phone payment");
   await page.getByRole("textbox", { name: "Amount", exact: true }).fill("30.50");
   await page.getByRole("combobox", { name: "Payment account" }).selectOption("asset:checking");
+  await page.getByRole("region", { name: "Record view" }).locator("summary").filter({ hasText: /^Purchase details/ }).click();
   await page.getByRole("combobox", { name: /^Match to a bill/ }).selectOption("phone");
   await page.getByRole("button", { name: "Add to ledger" }).click();
   await expect(page.getByText("Transaction added to the ledger.")).toBeVisible();
@@ -100,7 +102,6 @@ test("confirm a plan, match a partial payment and verify the guardrail after rel
   await page.reload();
   await expect(page.getByRole("link", { name: "Record", exact: true })).toHaveAttribute("aria-current", "page");
   await page.getByRole("link", { name: "Today", exact: true }).click();
-  const dashboard = page.getByRole("region", { name: "Today view" });
   await expect(dashboard.getByText("Safe to spend through Feb 22, 2026", { exact: true }).filter({ visible: true })).toBeVisible();
   await expect(dashboard.getByText("$879.75", { exact: true }).filter({ visible: true })).toBeVisible();
   await expect(dashboard.getByText("$49.50", { exact: true }).filter({ visible: true }).first()).toBeVisible();
@@ -207,9 +208,9 @@ test("a migrated bill can start in an earlier month for reconciliation", async (
     assetAccounts: [{ ...legacy.assetAccounts[0], openingBalanceDate: "2026-01-01" }, legacy.assetAccounts[1]],
   }));
   await page.getByRole("link", { name: "Plan", exact: true }).click();
-  await page.getByRole("button", { name: "Edit start month" }).click();
-  await page.getByLabel(/First month to track/).fill("2026-01");
-  await page.getByRole("button", { name: "Save start month" }).click();
+  await page.getByRole("button", { name: "Edit bill" }).click();
+  await page.getByRole("form", { name: "Edit Phone bill" }).getByLabel(/First billing month/).fill("2026-01");
+  await page.getByRole("button", { name: "Save bill" }).click();
   await expect(page.getByText(/Starts 2026-01/)).toBeVisible();
   await page.getByRole("link", { name: "Activity", exact: true }).click();
   await page.getByRole("row").filter({ hasText: "January phone payment" }).getByRole("button", { name: "Edit" }).click();
@@ -217,6 +218,13 @@ test("a migrated bill can start in an earlier month for reconciliation", async (
   await expect(page.getByLabel(/Billing month/)).toHaveValue("2026-01");
   await page.getByRole("button", { name: "Update transaction" }).click();
   await expect.poll(() => page.evaluate((key) => JSON.parse(localStorage.getItem(key)).transactions[0]?.billPayment?.month, storageKey)).toBe("2026-01");
+  await page.getByRole("link", { name: "Plan", exact: true }).click();
+  await page.getByRole("button", { name: "Edit bill" }).click();
+  const editBill = page.getByRole("form", { name: "Edit Phone bill" });
+  await expect(editBill.getByRole("textbox", { name: /^Amount/ })).toHaveCount(0);
+  await editBill.getByLabel(/First billing month/).fill("2026-02");
+  await expect(editBill.getByRole("button", { name: "Save bill" })).toBeDisabled();
+  await expect(editBill.getByRole("alert")).toContainText("January 2026");
 });
 
 test("storage write failures never display Plan saved", async ({ page }) => {

@@ -12,17 +12,21 @@ import { generateMonthlyReport, generatePeriodReport, generateWeeklyReport, grou
 import type { TransactionScope } from "@/lib/accounting/transactionSearch";
 import type { AccountingData, ExpenseBreakdownItem, PeriodReport } from "@/lib/accounting/types";
 
+import type { PlanTarget } from "./planNavigation";
 import { EmptyState, SecondaryButton, SectionCard, SectionHeading, TextInput } from "./ui";
+import WeeklyPayday from "./WeeklyPayday";
 
 export type ReportView = "daily" | "weekly" | "monthly";
 
 type ShowTransactions = (scope: TransactionScope, startDate: string, endDate: string) => void;
 
-export default function ReportsPanel({ data, view, onViewChange, onShowTransactions }: {
+export default function ReportsPanel({ data, view, onViewChange, onShowTransactions, onOpenPlan, onOpenAccounts }: {
   data: AccountingData;
   view: ReportView;
   onViewChange: (view: ReportView) => void;
   onShowTransactions: ShowTransactions;
+  onOpenPlan: (target: PlanTarget) => void;
+  onOpenAccounts: () => void;
 }) {
   const today = todayIso();
   const [dayDate, setDayDate] = useState(today);
@@ -34,7 +38,7 @@ export default function ReportsPanel({ data, view, onViewChange, onShowTransacti
 
   return (
     <div className="space-y-6">
-      <SectionHeading eyebrow="Review" title="Use the right view for the decision" description="Daily and weekly check-ins focus on fast-moving spending. Monthly reviews explain the complete accounting story." />
+      <SectionHeading title={view === "daily" ? "Daily review" : view === "weekly" ? "Weekly review" : "Monthly review"} />
       <div className="inline-flex rounded-full border border-slate-200 bg-white p-1" role="group" aria-label="Review period">
         {(["daily", "weekly", "monthly"] as ReportView[]).map((option) => <button key={option} type="button" aria-pressed={view === option} onClick={() => onViewChange(option)} className={`min-h-11 rounded-full px-4 py-2 text-sm font-semibold transition ${view === option ? "bg-[#020b24] text-white" : "text-slate-600 hover:text-[#020b24]"}`}>{option === "daily" ? "Daily" : option === "weekly" ? "Weekly" : "Monthly"}</button>)}
       </div>
@@ -43,9 +47,9 @@ export default function ReportsPanel({ data, view, onViewChange, onShowTransacti
           if (isValidIsoDate(value)) setDayDate(value);
         }} onShowTransactions={onShowTransactions} />
         : view === "weekly"
-          ? <WeeklyReview data={data} report={weekly} weekDate={weekDate} onDate={(value) => {
+          ? <WeeklyReview data={data} report={weekly} today={today} weekDate={weekDate} onDate={(value) => {
             if (isValidIsoDate(value)) setWeekDate(value);
-          }} onShowTransactions={onShowTransactions} />
+          }} onShowTransactions={onShowTransactions} onOpenPlan={onOpenPlan} onOpenAccounts={onOpenAccounts} />
           : <MonthlyReview data={data} report={monthly} month={monthDate} onMonth={(value) => {
             if (isBillMonth(value)) setMonthDate(value);
           }} />}
@@ -75,7 +79,16 @@ function DailyReview({ data, report, date, onDate, onShowTransactions }: { data:
 
 function PaceRow({ label, actual, planned }: { label: string; actual: number; planned: number }) { const remaining = planned - actual; return <div className="rounded-xl bg-white px-4 py-3"><div className="flex items-center justify-between gap-4"><span className="text-sm text-slate-600">{label}</span><span className="font-semibold text-[#020b24]">{formatCurrency(actual)}{planned > 0 ? ` of ${formatCurrency(planned)}` : ""}</span></div><p className={`mt-1 text-xs ${remaining < 0 ? "text-amber-800" : "text-slate-500"}`}>{planned > 0 ? remaining >= 0 ? `${formatCurrency(remaining)} remaining this week` : `${formatCurrency(Math.abs(remaining))} over this week` : "No weekly amount planned"}</p></div>; }
 
-function WeeklyReview({ data, report, weekDate, onDate, onShowTransactions }: { data: AccountingData; report: PeriodReport; weekDate: string; onDate: (value: string) => void; onShowTransactions: ShowTransactions }) {
+function WeeklyReview({ data, report, today, weekDate, onDate, onShowTransactions, onOpenPlan, onOpenAccounts }: {
+  data: AccountingData;
+  report: PeriodReport;
+  today: string;
+  weekDate: string;
+  onDate: (value: string) => void;
+  onShowTransactions: ShowTransactions;
+  onOpenPlan: (target: PlanTarget) => void;
+  onOpenAccounts: () => void;
+}) {
   const start = startOfWeek(weekDate);
   const pending = data.transactions.filter((item) => item.status === "pending" && item.date >= report.startDate && item.date <= report.endDate).length;
   const daily = Array.from({ length: 7 }, (_, index) => {
@@ -90,6 +103,11 @@ function WeeklyReview({ data, report, weekDate, onDate, onShowTransactions }: { 
     : `External cash received was ${formatCurrency(report.incomeFunding + report.borrowedFunds)}: ${formatCurrency(report.incomeFunding)} from income and non-borrowed funding, plus ${formatCurrency(report.borrowedFunds)} borrowed. You incurred ${formatCurrency(report.totalExpensesIncurred)} in expenses. Cash ${report.netCashChange >= 0 ? "increased" : "decreased"} by ${formatCurrency(Math.abs(report.netCashChange))}, while debt ${report.liabilityChange >= 0 ? "increased" : "decreased"} by ${formatCurrency(Math.abs(report.liabilityChange))}${largest ? `. ${getLabel(EXPENSE_CATEGORIES, largest.category)} was the largest spending area` : ""}.`;
 
   return <div className="space-y-6">
+    {today >= report.startDate && today <= report.endDate && (
+      <WeeklyPayday data={data} today={today} onOpenPlan={onOpenPlan} onOpenAccounts={onOpenAccounts}
+        reviewPending={pending > 0 ? () => onShowTransactions("pending", report.startDate, report.endDate) : undefined}
+        reviewUncategorized={report.uncategorizedCount > 0 ? () => onShowTransactions("uncategorized", report.startDate, report.endDate) : undefined} />
+    )}
     <PeriodNavigator title={`${formatDate(report.startDate)} – ${formatDate(report.endDate)}`} input={<TextInput aria-label="Choose a week" type="date" value={weekDate} onChange={(event) => onDate(event.target.value)} />} onPrevious={() => onDate(addDays(start, -7))} onNext={() => onDate(addDays(start, 7))} />
     <section className="rounded-[2rem] bg-[#020b24] p-6 text-white sm:p-8"><p className="text-xs font-semibold uppercase tracking-[0.2em] text-sky-300">This week in one sentence</p><h3 className="mt-3 max-w-3xl text-2xl font-semibold leading-snug sm:text-3xl">{summary}</h3></section>
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><Metric label="Cash at week end" value={report.endingPosition.totalCash} /><Metric label="External cash received" value={report.incomeFunding + report.borrowedFunds} /><Metric label="Money spent" value={report.totalExpensesIncurred} /><Metric label="Upcoming review items" value={report.uncategorizedCount + pending} count /></div>

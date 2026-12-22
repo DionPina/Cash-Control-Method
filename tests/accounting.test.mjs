@@ -953,6 +953,7 @@ test("onboarding creates one connected opening position and monthly plan", () =>
     debtBalance: "300",
     minimumPayment: "35",
     debtDueDay: "18",
+    essentialsReviewed: true,
   }, "2026-01-15");
 
   assert.equal(onboarding.profile.onboardingComplete, true);
@@ -969,6 +970,7 @@ test("onboarding creates one connected opening position and monthly plan", () =>
     "other-expense": 50,
   });
   assert.equal(onboarding.monthlyPlans[0].plannedDebtPayment, 35);
+  assert.equal(onboarding.monthlyPlans[0].essentialsReviewed, true);
   assert.equal(onboarding.monthlyPlans[0].plannedSavings, 75);
   assert.equal(onboarding.liabilityAccounts[0].dueDay, 18);
   assert.equal(onboarding.mealPlanAccounts[0].openingBalance, 150);
