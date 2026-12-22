@@ -91,6 +91,11 @@ function WeeklyReview({ data, report, today, weekDate, onDate, onShowTransaction
 }) {
   const start = startOfWeek(weekDate);
   const pending = data.transactions.filter((item) => item.status === "pending" && item.date >= report.startDate && item.date <= report.endDate).length;
+  const isCurrentWeek = today >= report.startDate && today <= report.endDate;
+  const earlierPending = isCurrentWeek
+    ? data.transactions.filter((item) => item.status === "pending" && item.date < report.startDate).length
+    : 0;
+  const reviewEarlierPending = () => onShowTransactions("pending", "", addDays(report.startDate, -1));
   const daily = Array.from({ length: 7 }, (_, index) => {
     const date = addDays(report.startDate, index);
     const amount = report.transactions.reduce((sum, transaction) => sum + (transaction.type === "expense" && transaction.date === date ? transaction.amount : transaction.type === "debt-payment" && transaction.date === date ? transaction.interestAmount : 0), 0);
@@ -98,41 +103,52 @@ function WeeklyReview({ data, report, today, weekDate, onDate, onShowTransaction
   });
   const maxDaily = Math.max(1, ...daily.map((item) => item.amount));
   const largest = report.expenseBreakdown[0];
+  const cashSummary = report.netCashChange === 0 ? "Cash stayed the same."
+    : `Cash ${report.netCashChange > 0 ? "increased" : "decreased"} by ${formatCurrency(Math.abs(report.netCashChange))}.`;
   const summary = report.transactions.length === 0
     ? "There is no posted activity for this week yet."
-    : `External cash received was ${formatCurrency(report.incomeFunding + report.borrowedFunds)}: ${formatCurrency(report.incomeFunding)} from income and non-borrowed funding, plus ${formatCurrency(report.borrowedFunds)} borrowed. You incurred ${formatCurrency(report.totalExpensesIncurred)} in expenses. Cash ${report.netCashChange >= 0 ? "increased" : "decreased"} by ${formatCurrency(Math.abs(report.netCashChange))}, while debt ${report.liabilityChange >= 0 ? "increased" : "decreased"} by ${formatCurrency(Math.abs(report.liabilityChange))}${largest ? `. ${getLabel(EXPENSE_CATEGORIES, largest.category)} was the largest spending area` : ""}.`;
+    : `You spent ${formatCurrency(report.totalExpensesIncurred)}. ${largest ? `${getLabel(EXPENSE_CATEGORIES, largest.category)} was your largest spending category. ` : ""}${cashSummary}`;
 
   return <div className="space-y-6">
-    {today >= report.startDate && today <= report.endDate && (
+    {isCurrentWeek && (
       <WeeklyPayday data={data} today={today} onOpenPlan={onOpenPlan} onOpenAccounts={onOpenAccounts}
-        reviewPending={pending > 0 ? () => onShowTransactions("pending", report.startDate, report.endDate) : undefined}
+        reviewPending={earlierPending > 0 ? reviewEarlierPending : pending > 0 ? () => onShowTransactions("pending", report.startDate, report.endDate) : undefined}
         reviewUncategorized={report.uncategorizedCount > 0 ? () => onShowTransactions("uncategorized", report.startDate, report.endDate) : undefined} />
     )}
     <PeriodNavigator title={`${formatDate(report.startDate)} – ${formatDate(report.endDate)}`} input={<TextInput aria-label="Choose a week" type="date" value={weekDate} onChange={(event) => onDate(event.target.value)} />} onPrevious={() => onDate(addDays(start, -7))} onNext={() => onDate(addDays(start, 7))} />
-    <section className="rounded-[2rem] bg-[#020b24] p-6 text-white sm:p-8"><p className="text-xs font-semibold uppercase tracking-[0.2em] text-sky-300">This week in one sentence</p><h3 className="mt-3 max-w-3xl text-2xl font-semibold leading-snug sm:text-3xl">{summary}</h3></section>
-    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><Metric label="Cash at week end" value={report.endingPosition.totalCash} /><Metric label="External cash received" value={report.incomeFunding + report.borrowedFunds} /><Metric label="Money spent" value={report.totalExpensesIncurred} /><Metric label="Upcoming review items" value={report.uncategorizedCount + pending} count /></div>
+    <SectionCard tone="white">
+      <SectionHeading title="Transactions to review" />
+      <div className="mt-3">
+        {earlierPending || pending || report.uncategorizedCount ? (
+          <ReviewLinks report={report} pending={pending} onShowTransactions={onShowTransactions}
+            earlier={earlierPending > 0 ? { count: earlierPending, onReview: reviewEarlierPending } : undefined} />
+        ) : <p className="text-sm text-slate-600">No pending or uncategorized transactions for this review.</p>}
+      </div>
+    </SectionCard>
+    <section className="rounded-[2rem] bg-[#020b24] p-6 text-white sm:p-8"><p className="text-xs font-semibold uppercase tracking-[0.2em] text-sky-300">Week at a glance</p><h3 className="mt-3 max-w-3xl text-2xl font-semibold leading-snug sm:text-3xl">{summary}</h3></section>
+    <div className="grid gap-4 sm:grid-cols-3"><Metric label="Cash at week end" value={report.endingPosition.totalCash} /><Metric label="External cash received" value={report.incomeFunding + report.borrowedFunds} /><Metric label="Money spent" value={report.totalExpensesIncurred} /></div>
     <CashMovement report={report} periodLabel="week" />
     <FinancialPositionChange report={report} periodLabel="week" />
     <div className="grid gap-6 lg:grid-cols-2">
       <SectionCard><SectionHeading eyebrow="Where it went" title="Spending by category" /> <CategoryBars breakdown={report.expenseBreakdown.slice(0, 5)} /></SectionCard>
       <SectionCard><SectionHeading eyebrow="Daily view" title="When spending happened" /><div className="mt-6 flex min-h-48 items-end gap-1 sm:gap-2">{daily.map((item) => <div key={item.date} className="flex min-w-0 flex-1 flex-col items-center justify-end gap-2"><span className="max-w-full wrap-anywhere text-center text-[0.65rem] font-medium text-slate-600">{item.amount > 0 ? formatCurrency(item.amount).replace(/\.00$/, "") : ""}</span><div className="w-full rounded-t-lg bg-sky-500" style={{ height: `${Math.max(item.amount > 0 ? 8 : 2, (item.amount / maxDaily) * 120)}px` }} /><span className="text-xs text-slate-600">{new Date(`${item.date}T12:00:00`).toLocaleDateString("en-US", { weekday: "short" })}</span></div>)}</div></SectionCard>
     </div>
-    <SectionCard><SectionHeading eyebrow="Before you finish" title="Check that everything looks right" /><div className="mt-5 grid gap-3 sm:grid-cols-3"><ReviewItem label="Pending this week" value={pending} /><ReviewItem label="Needs a category" value={report.uncategorizedCount} /><ReviewItem label="Posted entries" value={report.transactions.length} /></div><div className="mt-5 rounded-2xl bg-sky-50 p-4 text-sm text-slate-700">{report.uncategorizedCount + pending > 0 ? "Review these items before relying on the final weekly totals." : "Everything recorded for this week is categorized and posted."}</div></SectionCard>
-    <ReviewLinks report={report} pending={pending} onShowTransactions={onShowTransactions} />
     <ActivityDetails data={data} report={report} />
   </div>;
 }
 
-function ReviewLinks({ report, pending, onShowTransactions }: {
+function ReviewLinks({ report, pending, onShowTransactions, earlier }: {
   report: PeriodReport;
   pending: number;
   onShowTransactions: ShowTransactions;
+  earlier?: { count: number; onReview: () => void };
 }) {
-  if (!pending && !report.uncategorizedCount) return null;
+  if (!pending && !report.uncategorizedCount && !earlier) return null;
   return (
     <div className="flex flex-wrap gap-2">
-      {pending > 0 && <SecondaryButton type="button" onClick={() => onShowTransactions("pending", report.startDate, report.endDate)}>Review pending ({pending})</SecondaryButton>}
-      {report.uncategorizedCount > 0 && <SecondaryButton type="button" onClick={() => onShowTransactions("uncategorized", report.startDate, report.endDate)}>Review uncategorized ({report.uncategorizedCount})</SecondaryButton>}
+      {earlier && <SecondaryButton type="button" className="min-h-11" onClick={earlier.onReview}>Review earlier pending ({earlier.count})</SecondaryButton>}
+      {pending > 0 && <SecondaryButton type="button" className="min-h-11" onClick={() => onShowTransactions("pending", report.startDate, report.endDate)}>Review pending ({pending})</SecondaryButton>}
+      {report.uncategorizedCount > 0 && <SecondaryButton type="button" className="min-h-11" onClick={() => onShowTransactions("uncategorized", report.startDate, report.endDate)}>Review uncategorized ({report.uncategorizedCount})</SecondaryButton>}
     </div>
   );
 }
@@ -225,7 +241,6 @@ function PeriodNavigator({ title, input, onPrevious, onNext }: { title: string; 
   );
 }
 function Metric({ label, value, count = false }: { label: string; value: number; count?: boolean }) { return <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><p className="text-sm text-slate-500">{label}</p><p className="mt-1 text-2xl font-semibold text-[#020b24]">{count ? value : formatCurrency(value)}</p></div>; }
-function ReviewItem({ label, value }: { label: string; value: number }) { return <div className="rounded-2xl bg-white p-4"><p className="text-sm text-slate-500">{label}</p><p className="mt-1 text-xl font-semibold text-[#020b24]">{value}</p></div>; }
 function FlowStep({ label, value, plus = false, minus = false }: { label: string; value: number; plus?: boolean; minus?: boolean }) { return <div className="rounded-2xl bg-white p-4"><p className="text-xs text-slate-500">{plus ? "+ " : minus ? "− " : ""}{label}</p><p className="mt-1 font-semibold text-[#020b24]">{formatCurrency(value)}</p></div>; }
 function MoneyRow({ label, value }: { label: string; value: number }) { return <div className="flex items-center justify-between gap-4 rounded-xl bg-white px-4 py-3 text-sm"><dt className="text-slate-600">{label}</dt><dd className="font-semibold text-[#020b24]">{formatCurrency(value)}</dd></div>; }
 

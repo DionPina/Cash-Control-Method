@@ -120,6 +120,54 @@ test("dashboard and weekly review open the relevant transaction scope", async ({
   await expect(page.getByRole("row", { name: /Bus pass/ })).toHaveCount(0);
 });
 
+test("weekly review resolves earlier pending activity without a new ledger entry", async ({ page }) => {
+  const earlier = { ...fixtures[1], id: "earlier", date: "2026-02-08", description: "Parking charge", amount: 15 };
+  await openWorkspace(page, "/?view=reviews&period=weekly#app", { transactions: [...fixtures, earlier] });
+  await page.getByRole("button", { name: "Review earlier pending (1)" }).click();
+  const activity = page.getByRole("region", { name: "Activity view" });
+  await expect(activity.getByRole("row", { name: /Parking charge/ })).toBeVisible();
+  await expect(activity.getByRole("row", { name: /Bus pass/ })).toHaveCount(0);
+  await expect(activity.getByText("Through Feb 8, 2026", { exact: true })).toBeVisible();
+  const post = activity.getByRole("button", { name: "Mark posted: Parking charge" });
+  await post.click();
+  await expect(activity.getByText("No pending entries in this view", { exact: true })).toBeVisible();
+  await expect(activity.getByRole("status").filter({ hasText: "Parking charge” marked posted." })).toBeFocused();
+  await activity.getByRole("button", { name: "Undo posting" }).click();
+  await expect(post).toBeVisible();
+  await expect(activity.getByRole("status").filter({ hasText: "Parking charge” returned to pending." })).toBeFocused();
+  await post.click();
+  await activity.getByRole("button", { name: "Back to weekly review" }).click();
+  await expect(page.getByRole("heading", { name: "Weekly review", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Review earlier pending (1)" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Review pending (1)" })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => {
+    const { transactions } = JSON.parse(localStorage.getItem("cash-control-accounting:v1"));
+    return transactions.filter(({ id }) => id === "earlier").map(({ status }) => status);
+  })).toEqual(["posted"]);
+});
+
+test("phone review lets an expense be categorized from Activity and reflected in Weekly Review", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await openWorkspace(page, "/?view=reviews&period=weekly#app");
+  await page.getByRole("button", { name: "Review uncategorized (1)" }).click();
+  const activity = page.getByRole("region", { name: "Activity view" });
+  await expect(activity.getByText("Feb 9, 2026 – Feb 15, 2026", { exact: true })).toBeVisible();
+  const entry = activity.getByRole("listitem").filter({ hasText: "Bookstore" });
+  await entry.getByText("Categorize", { exact: true }).click();
+  await entry.getByRole("combobox", { name: "Expense category" }).selectOption("textbooks-school-supplies");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await entry.getByRole("button", { name: "Save category" }).click();
+  await expect(activity.getByText("No uncategorized expenses in this view", { exact: true })).toBeVisible();
+  await expect(activity.getByRole("status").filter({ hasText: "categorized as Textbooks and school supplies" })).toBeFocused();
+  await activity.getByRole("button", { name: "Undo category change" }).click();
+  await entry.getByText("Categorize", { exact: true }).click();
+  await entry.getByRole("combobox", { name: "Expense category" }).selectOption("textbooks-school-supplies");
+  await entry.getByRole("button", { name: "Save category" }).click();
+  await activity.getByRole("button", { name: "Back to weekly review" }).click();
+  await expect(page.getByRole("button", { name: /Review uncategorized/ })).toHaveCount(0);
+  await expect(page.getByText("Textbooks and school supplies", { exact: true }).filter({ visible: true })).toBeVisible();
+});
+
 test("switching views preserves new transaction, edit, and plan drafts", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await openWorkspace(page, "/?view=record#app");

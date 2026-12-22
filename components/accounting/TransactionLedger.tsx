@@ -1,9 +1,9 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
-import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, TRANSACTION_TYPE_LABELS } from "@/lib/accounting/constants";
-import { formatDate } from "@/lib/accounting/dates";
+import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, TRANSACTION_TYPE_LABELS, getLabel } from "@/lib/accounting/constants";
+import { formatDate, isValidIsoDate, todayIso } from "@/lib/accounting/dates";
 import { accountNameForTransaction } from "@/lib/accounting/engine";
 import { formatCurrency } from "@/lib/accounting/format";
 import {
@@ -15,8 +15,9 @@ import {
   type TransactionScope,
   type TransactionSort,
 } from "@/lib/accounting/transactionSearch";
-import type { AccountingData, Transaction } from "@/lib/accounting/types";
+import type { AccountingData, ExpenseCategory, Transaction } from "@/lib/accounting/types";
 
+import type { ReportView } from "./ReportsPanel";
 import { DangerButton, EmptyState, Field, SecondaryButton, SectionHeading, SelectInput, StatusPill, TextInput } from "./ui";
 
 const scopes: { value: TransactionScope; label: string }[] = [
@@ -33,17 +34,63 @@ type TransactionLedgerProps = {
   onEdit: (transaction: Transaction) => void;
   onDelete: (id: string) => void;
   onRecord: () => void;
+  editingId?: string;
+  onReviewTransaction: (transaction: Transaction) => boolean;
+  saveStatus: "saving" | "saved" | "unsaved";
+  changeError: string | null;
+  reviewOrigin: ReportView | null;
+  onReturnToReview?: () => void;
 };
 
-export default function TransactionLedger({ data, filters, onFiltersChange, onEdit, onDelete, onRecord }: TransactionLedgerProps) {
+type ReviewUndo = { id: string; kind: "posting" } |
+  { id: string; kind: "category"; category: ExpenseCategory };
+
+export default function TransactionLedger({
+  data, filters, onFiltersChange, onEdit, onDelete, onRecord, editingId,
+  onReviewTransaction, saveStatus, changeError, reviewOrigin, onReturnToReview,
+}: TransactionLedgerProps) {
+  const [reviewFeedback, setReviewFeedback] = useState<{ text: string; accepted: boolean; undo?: ReviewUndo } | null>(null);
+  const undo = reviewFeedback?.undo;
+  const reviewStatus = useRef<HTMLParagraphElement>(null);
+  const today = todayIso();
   const invalidDates = Boolean(filters.startDate && filters.endDate && filters.startDate > filters.endDate);
   const rows = useMemo(() => invalidDates ? [] : searchTransactions(data, filters), [data, filters, invalidDates]);
   const advancedCount = [filters.account, filters.type, filters.category, filters.startDate, filters.endDate].filter(Boolean).length;
   const isFiltered = Boolean(filters.query.trim() || filters.scope !== "all" || advancedCount);
+  const activeDates = invalidDates ? "" : dateRangeLabel(filters.startDate, filters.endDate);
+  const replaceFilters = (nextFilters: TransactionFilters) => {
+    setReviewFeedback(null);
+    onFiltersChange(nextFilters);
+  };
   const update = <K extends keyof TransactionFilters>(key: K, value: TransactionFilters[K]) =>
-    onFiltersChange({ ...filters, [key]: value });
+    replaceFilters({ ...filters, [key]: value });
 
-  const clearFilters = () => onFiltersChange({ ...DEFAULT_TRANSACTION_FILTERS, sort: filters.sort });
+  const clearFilters = () => replaceFilters({ ...DEFAULT_TRANSACTION_FILTERS, sort: filters.sort });
+
+  useEffect(() => {
+    if (!reviewFeedback) return;
+    reviewStatus.current?.focus();
+  }, [reviewFeedback]);
+
+  const reviewTransaction = (transaction: Transaction, text: string, undo?: ReviewUndo) => {
+    const accepted = onReviewTransaction(transaction);
+    setReviewFeedback({ accepted, text: accepted ? text : `Could not update “${transaction.description}”.`, undo: accepted ? undo : undefined });
+  };
+
+  const undoReview = (undo: ReviewUndo) => {
+    const current = data.transactions.find((item) => item.id === undo.id);
+    if (current && current.id !== editingId && current.status === "posted") {
+      if (undo.kind === "posting") {
+        reviewTransaction({ ...current, status: "pending" }, `“${current.description}” returned to pending.`);
+        return;
+      }
+      if (current.type === "expense" && current.category === undo.category && !current.billPayment) {
+        reviewTransaction({ ...current, category: "uncategorized" }, `“${current.description}” returned to uncategorized.`);
+        return;
+      }
+    }
+    setReviewFeedback({ accepted: false, text: "This entry has changed. Open Edit to make another correction." });
+  };
 
   const requestDelete = (transaction: Transaction) => {
     if (window.confirm(`Delete “${transaction.description}” for ${formatCurrency(transaction.amount)}? Account balances and reports will update immediately.`)) {
@@ -52,18 +99,40 @@ export default function TransactionLedger({ data, filters, onFiltersChange, onEd
   };
 
   const actions = (transaction: Transaction) => (
-    <div className="flex flex-wrap gap-2 lg:flex-nowrap lg:justify-end">
-      <SecondaryButton type="button" className="min-h-11 !px-3" onClick={() => onEdit(transaction)}>Edit</SecondaryButton>
-      <DangerButton type="button" className="min-h-11 !px-3" onClick={() => requestDelete(transaction)}>Delete</DangerButton>
+    <div className="space-y-2">
+      {transaction.id !== editingId && transaction.status === "pending" && transaction.date <= today && (
+        <SecondaryButton type="button" className="min-h-11 !px-3 lg:w-full"
+          aria-label={`Mark posted: ${transaction.description}`}
+          onClick={() => reviewTransaction(
+            { ...transaction, status: "posted" }, `“${transaction.description}” marked posted.`, { id: transaction.id, kind: "posting" },
+          )}>Mark posted</SecondaryButton>
+      )}
+      <div className="flex flex-wrap gap-2 lg:flex-nowrap lg:justify-end">
+        <SecondaryButton type="button" className="min-h-11 !px-3" onClick={() => onEdit(transaction)}>{transaction.id === editingId ? "Resume edit" : "Edit"}</SecondaryButton>
+        <DangerButton type="button" className="min-h-11 !px-3" onClick={() => requestDelete(transaction)}>Delete</DangerButton>
+      </div>
     </div>
   );
+
+  const categoryAction = (transaction: Transaction) =>
+    transaction.id !== editingId && transaction.status === "posted" && transaction.type === "expense" &&
+    transaction.category === "uncategorized" && !transaction.billPayment && (
+      <CategoryReview transaction={transaction} onSave={(category) => reviewTransaction(
+        { ...transaction, category },
+        `“${transaction.description}” categorized as ${getLabel(EXPENSE_CATEGORIES, category)}.`,
+        { id: transaction.id, kind: "category", category },
+      )} />
+    );
 
   return (
     <div className="min-w-0 space-y-5">
       <SectionHeading
         eyebrow="Activity"
         title="Transactions"
-        description="Find an entry, check its details, or make a correction."
+        description={filters.scope === "pending" ? "Mark an entry posted after it clears. Use Edit if its date or amount changed."
+          : filters.scope === "uncategorized" ? "Choose a category for each posted expense."
+          : "Find an entry, check its details, or make a correction."}
+        action={onReturnToReview && <SecondaryButton type="button" className="min-h-11" onClick={onReturnToReview}>Back to {reviewOrigin} review</SecondaryButton>}
       />
 
       <section aria-label="Search and filter transactions" className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
@@ -92,6 +161,8 @@ export default function TransactionLedger({ data, filters, onFiltersChange, onEd
             </button>
           ))}
         </div>
+
+        {activeDates && <p className="mt-3 text-sm font-medium text-slate-700">{activeDates}</p>}
 
         <details className="mt-4 border-t border-slate-200 pt-2">
           <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-800">
@@ -139,11 +210,28 @@ export default function TransactionLedger({ data, filters, onFiltersChange, onEd
         </div>
       </section>
 
+      {reviewFeedback && (
+        <div className={`flex flex-wrap items-center gap-x-4 rounded-xl px-4 py-3 text-sm ${reviewFeedback.accepted ? "bg-emerald-50 text-emerald-900" : "bg-rose-50 text-rose-900"}`}>
+          <p role={reviewFeedback.accepted ? "status" : "alert"} ref={reviewStatus} tabIndex={-1}
+            className="min-w-0 scroll-mt-48 wrap-anywhere focus:outline-2 md:scroll-mt-36">
+            {reviewFeedback.text}
+            {reviewFeedback.accepted ? saveStatus === "saving" ? " Saving…" : saveStatus === "unsaved" ? " Changes are only in this tab." : ""
+              : changeError && ` ${changeError}`}
+          </p>
+          {undo && (
+            <button type="button" className="min-h-11 font-semibold underline underline-offset-4"
+              onClick={() => undoReview(undo)}>
+              {undo.kind === "posting" ? "Undo posting" : "Undo category change"}
+            </button>
+          )}
+        </div>
+      )}
+
       {rows.length === 0 ? (
         <EmptyState
-          title={invalidDates ? "Check the date range" : data.transactions.length ? "No matching transactions" : "Your ledger is empty"}
+          title={invalidDates ? "Check the date range" : data.transactions.length ? noResultsTitle(filters.scope) : "Your ledger is empty"}
           description={invalidDates ? "Update the dates above to see results." : data.transactions.length
-            ? "Try a shorter search or remove a filter." : "Record your first transaction to start tracking activity."}
+            ? "Change the filters to review a different set of transactions." : "Record your first transaction to start tracking activity."}
           action={!data.transactions.length && !invalidDates
             ? <SecondaryButton type="button" onClick={onRecord}>Record transaction</SecondaryButton> : undefined}
         />
@@ -165,6 +253,7 @@ export default function TransactionLedger({ data, filters, onFiltersChange, onEd
                 <p className="mt-2 wrap-anywhere text-sm text-slate-700">
                   {[accountNameForTransaction(transaction, data), transactionCategoryLabel(transaction)].filter(Boolean).join(" · ")}
                 </p>
+                {categoryAction(transaction)}
                 <TransactionDetails transaction={transaction} data={data} />
                 <div className="mt-3">{actions(transaction)}</div>
               </li>
@@ -195,6 +284,7 @@ export default function TransactionLedger({ data, filters, onFiltersChange, onEd
                     <td className="wrap-anywhere p-3 text-slate-700">
                       {accountNameForTransaction(transaction, data)}
                       <span className="mt-0.5 block text-xs text-slate-600">{transactionCategoryLabel(transaction)}</span>
+                      {categoryAction(transaction)}
                     </td>
                     <td className="p-3"><StatusPill status={transaction.status} /></td>
                     <td className="wrap-anywhere p-3 text-right font-semibold tabular-nums text-slate-950">{formatCurrency(transaction.amount)}</td>
@@ -207,6 +297,44 @@ export default function TransactionLedger({ data, filters, onFiltersChange, onEd
         </>
       )}
     </div>
+  );
+}
+
+function noResultsTitle(scope: TransactionScope) {
+  if (scope === "pending") return "No pending entries in this view";
+  if (scope === "uncategorized") return "No uncategorized expenses in this view";
+  return "No matching transactions";
+}
+
+function dateRangeLabel(startDate: string, endDate: string) {
+  const start = isValidIsoDate(startDate) ? formatDate(startDate) : "";
+  const end = isValidIsoDate(endDate) ? formatDate(endDate) : "";
+  if (start && end) return start === end ? start : `${start} – ${end}`;
+  if (start) return `From ${start}`;
+  if (end) return `Through ${end}`;
+  return "";
+}
+
+function CategoryReview({ transaction, onSave }: { transaction: Transaction; onSave: (category: ExpenseCategory) => void }) {
+  const [category, setCategory] = useState<ExpenseCategory | "">("");
+  return (
+    <details>
+      <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-sky-800"
+        aria-label={`Categorize ${transaction.description}`}>Categorize</summary>
+      <form className="space-y-2 pb-2" onSubmit={(event) => {
+        event.preventDefault();
+        if (category) onSave(category);
+      }}>
+        <Field label="Expense category">
+          <SelectInput className="min-w-0" value={category} onChange={(event) => setCategory(event.target.value as ExpenseCategory | "")}>
+            <option value="">Choose category</option>
+            {EXPENSE_CATEGORIES.filter(({ value }) => value !== "uncategorized").map(({ value, label }) =>
+              <option key={value} value={value}>{label}</option>)}
+          </SelectInput>
+        </Field>
+        <SecondaryButton type="submit" className="min-h-11 !px-3" disabled={!category}>Save category</SecondaryButton>
+      </form>
+    </details>
   );
 }
 

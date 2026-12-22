@@ -56,6 +56,7 @@ export default function CashControlApp() {
   const requestedReview = params.get("period");
   const reviewView = requestedReview === "weekly" || requestedReview === "monthly" ? requestedReview : "daily";
   const [filters, setFilters] = useState({ ...DEFAULT_TRANSACTION_FILTERS });
+  const [reviewOrigin, setReviewOrigin] = useState<ReportView | null>(null);
   const [planFocus, setPlanFocus] = useState<PlanFocus | null>(null);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [workspaceVersion, setWorkspaceVersion] = useState(0);
@@ -121,6 +122,7 @@ export default function CashControlApp() {
 
   const showTransactions = (scope: TransactionScope, startDate = "", endDate = "") => {
     setFilters({ ...DEFAULT_TRANSACTION_FILTERS, scope, startDate, endDate });
+    setReviewOrigin(activeArea === "reviews" ? reviewView : null);
     navigate("activity");
   };
 
@@ -133,6 +135,7 @@ export default function CashControlApp() {
   const resetWorkspace = () => {
     setEditingTransaction(null);
     setFilters({ ...DEFAULT_TRANSACTION_FILTERS });
+    setReviewOrigin(null);
     setPlanFocus(null);
     setWorkspaceVersion((version) => version + 1);
     navigate("home");
@@ -386,6 +389,12 @@ export default function CashControlApp() {
               data={store.data}
               filters={filters}
               onFiltersChange={setFilters}
+              editingId={editingTransaction?.id}
+              onReviewTransaction={store.upsertTransaction}
+              saveStatus={store.saveStatus}
+              changeError={store.changeError}
+              reviewOrigin={reviewOrigin}
+              onReturnToReview={reviewOrigin ? () => navigate("reviews", reviewOrigin) : undefined}
               onEdit={(transaction) => {
                 if (editingTransaction && editingTransaction.id !== transaction.id &&
                     !window.confirm(`Discard the edit to “${editingTransaction.description}” and edit “${transaction.description}” instead?`)) return;
