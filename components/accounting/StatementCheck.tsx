@@ -5,10 +5,10 @@ import { useRef, useState } from "react";
 import { formatDate, isValidIsoDate, startOfMonth, todayIso } from "@/lib/accounting/dates";
 import { formatCurrency, formatSignedCurrency, parsePositiveAmount, parseSignedAmount, toCents } from "@/lib/accounting/format";
 import { createId } from "@/lib/accounting/id";
-import { compareAccountStatement, type StatementAccount, type StatementDateMatch, type StatementLine } from "@/lib/accounting/statementCheck";
+import { compareAccountStatement, type StatementAccount, type StatementDateMatch, type StatementLine, type StatementPurchaseDraft } from "@/lib/accounting/statementCheck";
 import { parseStatementCsv, replaceStatementImport } from "@/lib/accounting/statementCsv";
 import type { TransactionScope } from "@/lib/accounting/transactionSearch";
-import type { AccountingData } from "@/lib/accounting/types";
+import type { AccountingData, Transaction } from "@/lib/accounting/types";
 
 import { Field, PrimaryButton, SecondaryButton, SectionCard, SelectInput, TextInput } from "./ui";
 
@@ -17,6 +17,7 @@ export type OpenStatementActivity = (
   startDate: string,
   endDate: string,
   scope?: TransactionScope,
+  transactionIds?: string[],
 ) => void;
 
 type StatementDraft = {
@@ -30,9 +31,10 @@ type StatementDraft = {
 
 const accountKey = ({ kind, account }: StatementAccount) => `${kind}:${account.id}`;
 
-export default function StatementCheck({ data, onOpenActivity }: {
+export default function StatementCheck({ data, onOpenActivity, onRecordPurchase }: {
   data: AccountingData;
   onOpenActivity: OpenStatementActivity;
+  onRecordPurchase: (draft: StatementPurchaseDraft) => void;
 }) {
   const [selectedKey, setSelectedKey] = useState("");
   const [drafts, setDrafts] = useState<Record<string, StatementDraft>>({});
@@ -75,6 +77,7 @@ export default function StatementCheck({ data, onOpenActivity }: {
             </Field>
           </div>
           <StatementForm key={key} selected={selected} draft={draft} today={today} data={data} onOpenActivity={onOpenActivity}
+            onRecordPurchase={onRecordPurchase}
             onChange={(update) => setDrafts((current) => ({ ...current, [key]: update(current[key] ?? draft) }))} />
           <p className="text-xs text-slate-600">Statement checks stay in this tab. Use Activity or Record to correct your ledger.</p>
         </div>
@@ -83,13 +86,14 @@ export default function StatementCheck({ data, onOpenActivity }: {
   );
 }
 
-function StatementForm({ selected, draft, today, data, onChange, onOpenActivity }: {
+function StatementForm({ selected, draft, today, data, onChange, onOpenActivity, onRecordPurchase }: {
   selected: StatementAccount;
   draft: StatementDraft;
   today: string;
   data: AccountingData;
   onChange: (update: (current: StatementDraft) => StatementDraft) => void;
   onOpenActivity: OpenStatementActivity;
+  onRecordPurchase: (draft: StatementPurchaseDraft) => void;
 }) {
   const [error, setError] = useState("");
   const { startDate, endDate, balance, compared, lines } = draft;
@@ -105,6 +109,10 @@ function StatementForm({ selected, draft, today, data, onChange, onOpenActivity 
   const update = (field: "startDate" | "endDate" | "balance", value: string) => {
     setError("");
     onChange((current) => ({ ...current, [field]: value, compared: false }));
+  };
+  const openSelectedEntries = (entries: Transaction[]) => {
+    const dates = entries.map(({ date }) => date).sort();
+    onOpenActivity(selected, dates[0], dates[dates.length - 1], "all", entries.map(({ id }) => id));
   };
 
   return <>
@@ -125,7 +133,7 @@ function StatementForm({ selected, draft, today, data, onChange, onOpenActivity 
     </form>
 
     {results && amount !== null && <>
-      <div role="status" className="rounded-2xl bg-sky-50 p-4 text-slate-900">
+      <div id="statement-check-result" tabIndex={-1} role="status" className="rounded-2xl bg-sky-50 p-4 text-slate-900">
         <h3 className="font-semibold">{results.differenceCents === 0 ? "Ending balances match" : `Statement is ${formatCurrency(Math.abs(results.differenceCents) / 100)} ${results.differenceCents > 0 ? "higher" : "lower"}`}</h3>
         <dl className="mt-2 grid gap-2 text-sm sm:grid-cols-2">
           <div><dt className="text-slate-600">Statement balance</dt><dd className="wrap-anywhere font-semibold">{formatCurrency(amount)}</dd></div>
@@ -143,6 +151,8 @@ function StatementForm({ selected, draft, today, data, onChange, onOpenActivity 
       <EntryForm selected={selected} startDate={startDate} endDate={endDate}
         onAdd={(line) => onChange((current) => ({ ...current, lines: [...current.lines, line] }))} />
       <StatementFindings results={results} lines={lines} startDate={startDate} endDate={endDate}
+        onReviewEntries={openSelectedEntries}
+        onRecordPurchase={selected.kind === "asset" ? (line) => onRecordPurchase({ cashAccountId: selected.account.id, line }) : undefined}
         onRemove={(id) => onChange((current) => ({ ...current, lines: current.lines.filter((line) => line.id !== id),
           dateMatches: current.dateMatches.filter((match) => match.statementId !== id) }))}
         onMatch={(match) => onChange((current) => ({ ...current, dateMatches: [...current.dateMatches.filter((item) =>
@@ -241,7 +251,7 @@ function EntryForm({ selected, startDate, endDate, onAdd }: {
   );
 }
 
-function StatementFindings({ results, lines, startDate, endDate, onRemove, onMatch, onUnmatch }: {
+function StatementFindings({ results, lines, startDate, endDate, onRemove, onMatch, onUnmatch, onReviewEntries, onRecordPurchase }: {
   results: ReturnType<typeof compareAccountStatement>;
   lines: StatementLine[];
   startDate: string;
@@ -249,8 +259,11 @@ function StatementFindings({ results, lines, startDate, endDate, onRemove, onMat
   onRemove: (id: string) => void;
   onMatch: (match: StatementDateMatch) => void;
   onUnmatch: (id: string) => void;
+  onReviewEntries: (entries: Transaction[]) => void;
+  onRecordPurchase?: (line: StatementLine) => void;
 }) {
   const { statementLines, possibleMissing, possibleDuplicates, possibleDateMatches, confirmed } = results;
+  const possibleMatchIds = new Set(possibleDateMatches.map(({ line }) => line.id));
   return (
     <div className="space-y-4">
       {lines.length > 0 && (
@@ -277,6 +290,8 @@ function StatementFindings({ results, lines, startDate, endDate, onRemove, onMat
                 onClick={() => onMatch({ statementId: line.id, transactionId: transaction.id })}>
                 Match {transaction.description} on {formatDate(transaction.date)}
               </SecondaryButton>)}
+              <button type="button" className="min-h-11 font-semibold text-sky-800 underline underline-offset-4"
+                onClick={() => onReviewEntries(candidates)}>Review date candidates</button>
             </li>)}
           </ul>
         </div>
@@ -288,7 +303,10 @@ function StatementFindings({ results, lines, startDate, endDate, onRemove, onMat
           <ul className="divide-y divide-slate-200">
             {confirmed.map(({ line, transaction }) => <li key={line.id} className="flex flex-wrap items-center justify-between gap-x-3 py-2 text-sm">
               <p className="min-w-0 wrap-anywhere">{line.description || "Statement entry"} on {formatDate(line.date)} matched to {transaction.description} on {formatDate(transaction.date)}</p>
-              <button type="button" className="min-h-11 font-semibold text-sky-800 underline underline-offset-4" onClick={() => onUnmatch(line.id)}>Undo match</button>
+              <div className="flex flex-wrap gap-x-3">
+                <button type="button" className="min-h-11 font-semibold text-sky-800 underline underline-offset-4" onClick={() => onReviewEntries([transaction])}>View matched entry</button>
+                <button type="button" className="min-h-11 font-semibold text-sky-800 underline underline-offset-4" onClick={() => onUnmatch(line.id)}>Undo match</button>
+              </div>
             </li>)}
           </ul>
         </div>
@@ -301,6 +319,12 @@ function StatementFindings({ results, lines, startDate, endDate, onRemove, onMat
               <p className="font-semibold">{formatDate(group.date)} · {formatSignedCurrency(group.amountCents / 100)}</p>
               <p>{group.statement.length} statement {group.statement.length === 1 ? "entry" : "entries"} · {group.posted.length} posted {group.posted.length === 1 ? "match" : "matches"}{group.pending.length > 0 ? ` · ${group.pending.length} still pending` : ""}</p>
               {group.statement.some((line) => line.description) && <p className="wrap-anywhere text-slate-600">{group.statement.map((line) => line.description).filter(Boolean).join(" · ")}</p>}
+              {group.pendingCandidates.length > 0 && <button type="button" className="min-h-11 font-semibold text-sky-800 underline underline-offset-4"
+                onClick={() => onReviewEntries(group.pendingCandidates)}>Review pending candidates ({group.pendingCandidates.length})</button>}
+              {onRecordPurchase && group.amountCents < 0 && group.posted.length === 0 && group.pendingCandidates.length === 0 &&
+                group.statement.length === 1 && !possibleMatchIds.has(group.statement[0].id) && (
+                  <SecondaryButton type="button" className="mt-2 min-h-11" onClick={() => onRecordPurchase(group.statement[0])}>Start purchase draft</SecondaryButton>
+                )}
             </li>)}
           </ul>
         </div>
@@ -314,6 +338,8 @@ function StatementFindings({ results, lines, startDate, endDate, onRemove, onMat
               <p className="font-semibold">{formatDate(group.date)} · {formatSignedCurrency(group.amountCents / 100)}</p>
               <p className="wrap-anywhere">{group.posted.map((item) => item.description).join(" · ")}</p>
               {group.statement.length > 0 && <p className="text-slate-600">{group.posted.length} posted entries · {group.statement.length} statement {group.statement.length === 1 ? "entry" : "entries"} entered</p>}
+              <button type="button" className="min-h-11 font-semibold text-sky-800 underline underline-offset-4"
+                onClick={() => onReviewEntries(group.posted)}>Review possible duplicates</button>
             </li>)}
           </ul>
         </div>

@@ -16,6 +16,7 @@ import {
 } from "@/lib/accounting/engine";
 import { formatCurrency, parseNonNegativeAmount } from "@/lib/accounting/format";
 import { createId } from "@/lib/accounting/id";
+import type { StatementPurchaseDraft } from "@/lib/accounting/statementCheck";
 import type {
   AccountingData,
   AssetAccount,
@@ -49,6 +50,7 @@ import {
 type AccountsPanelProps = {
   data: AccountingData;
   onOpenStatementActivity: OpenStatementActivity;
+  onRecordStatementPurchase: (draft: StatementPurchaseDraft) => void;
   onSaveAsset: (account: AssetAccount) => boolean;
   onSaveLiability: (account: LiabilityAccount) => boolean;
   onDeleteAsset: (id: string) => boolean;
@@ -60,6 +62,7 @@ type AccountsPanelProps = {
 export default function AccountsPanel({
   data,
   onOpenStatementActivity,
+  onRecordStatementPurchase,
   onSaveAsset,
   onSaveLiability,
   onDeleteAsset,
@@ -180,7 +183,7 @@ export default function AccountsPanel({
         closeForm();
       }} />}
 
-      <StatementCheck data={data} onOpenActivity={onOpenStatementActivity} />
+      <StatementCheck data={data} onOpenActivity={onOpenStatementActivity} onRecordPurchase={onRecordStatementPurchase} />
 
       <div className="grid gap-6 lg:grid-cols-2">
         <SectionCard>

@@ -125,3 +125,12 @@ test("nearby-date suggestions reserve exact matches first and confirmation stays
   assert.equal(confirmed.confirmed.length, 1);
   assert.equal(confirmed.postedBalanceCents, suggested.postedBalanceCents);
 });
+
+test("a nearby pending purchase is a review candidate across the statement boundary", () => {
+  const pending = expense("pending", "2026-03-03", 7, "Transit", "pending");
+  const line = { id: "statement", date: "2026-03-05", amountCents: -700, description: "Transit fare" };
+  const result = compareAccountStatement(selected, [pending], "2026-03-04", "2026-03-10", 9300, [line]);
+  assert.equal(result.pendingCount, 0);
+  assert.deepEqual(result.possibleMissing[0].pendingCandidates.map(({ id }) => id), ["pending"]);
+  assert.equal(result.possibleDateMatches.length, 0);
+});

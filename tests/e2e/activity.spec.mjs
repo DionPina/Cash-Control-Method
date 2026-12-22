@@ -25,7 +25,7 @@ async function openWorkspace(page, path = "/", options = {}) {
       transactions: transactions.map((entry) => ({
         ...entry,
         type: "expense",
-        paymentAccountId: "cash",
+        paymentAccountId: account.id,
         paymentAccountType: "asset",
         createdAt: `${entry.date}T12:00:00Z`,
       })),
@@ -193,8 +193,15 @@ test("a phone statement check finds candidate discrepancies and updates after re
   await expect(page.getByText("1 statement entry · 0 posted matches · 1 still pending", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 
-  await page.getByRole("button", { name: "Review pending entries (1)" }).click();
+  await page.getByRole("button", { name: "Review possible duplicates" }).click();
   const activity = page.getByRole("region", { name: "Activity view" });
+  await expect(activity.getByRole("listitem")).toHaveCount(2);
+  await expect(activity.getByText("Entries selected from the statement check")).toBeVisible();
+  await expect(activity.getByRole("listitem").filter({ hasText: "Bookstore" })).toHaveCount(0);
+  await activity.getByRole("button", { name: "Back to statement check" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Statement is $21.50 lower" })).toBeFocused();
+
+  await page.getByRole("button", { name: "Review pending candidates (1)" }).click();
   await expect(activity.getByRole("listitem")).toHaveCount(1);
   await activity.getByRole("button", { name: "Mark posted: Bus pass" }).click();
   await activity.getByRole("button", { name: "Back to statement check" }).click();
@@ -202,6 +209,37 @@ test("a phone statement check finds candidate discrepancies and updates after re
   await expect(page.getByRole("heading", { name: "Statement is $18.50 higher" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Possible missing entries" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Possible duplicate transactions" })).toBeVisible();
+});
+
+test("a statement purchase draft prefills the transaction and preserves an unrelated Record draft", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openWorkspace(page, "/?view=record#app", { account: { ...account, id: "campus:checking" } });
+  const record = page.getByRole("region", { name: "Record view" });
+  await record.getByRole("textbox", { name: "Description", exact: true }).fill("Unfinished personal expense");
+  await page.getByRole("link", { name: "Accounts", exact: true }).click();
+  await page.getByText("Compare an account statement", { exact: true }).click();
+  const statement = page.getByRole("form", { name: "Statement dates and balance" });
+  await statement.getByRole("textbox", { name: /^Statement ending balance/ }).fill("209.50");
+  await statement.getByRole("button", { name: "Compare balances" }).click();
+  const entry = page.getByRole("form", { name: "Add a statement entry" });
+  await entry.getByLabel("Entry date").fill("2026-02-07");
+  await entry.getByRole("textbox", { name: "Entry description (optional)" }).fill("Campus café");
+  await entry.getByRole("textbox", { name: "Entry amount" }).fill("10");
+  await entry.getByRole("button", { name: "Add statement entry" }).click();
+  await page.getByRole("button", { name: "Start purchase draft" }).click();
+  await expect(record.getByRole("heading", { name: "Record a statement purchase" })).toBeVisible();
+  await expect(record.getByRole("textbox", { name: "Description", exact: true })).toHaveValue("Campus café");
+  await expect(record.getByRole("textbox", { name: "Amount", exact: true })).toHaveValue("10");
+  await expect(record.getByLabel("Date", { exact: true }).filter({ visible: true })).toHaveValue("2026-02-07");
+  await expect(record.getByRole("combobox", { name: "Payment account", exact: true })).toHaveValue("asset:campus:checking");
+  const beforeSave = await page.evaluate(() => JSON.parse(localStorage.getItem("cash-control-accounting:v1")).transactions.length);
+  expect(beforeSave).toBe(3);
+  await record.getByRole("button", { name: "Add to ledger", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Ending balances match" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Ending balances match" })).toBeFocused();
+  await expect(page.getByRole("heading", { name: "Possible missing entries" })).toHaveCount(0);
+  await page.getByRole("link", { name: "Record", exact: true }).click();
+  await expect(record.getByRole("textbox", { name: "Description", exact: true })).toHaveValue("Unfinished personal expense");
 });
 
 test("statement CSV rows can be matched to posted activity from a nearby date", async ({ page }) => {

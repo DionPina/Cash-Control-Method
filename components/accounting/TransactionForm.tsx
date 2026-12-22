@@ -11,6 +11,7 @@ import { formatDate, isValidIsoDate, todayIso } from "@/lib/accounting/dates";
 import { billDueDate, isBillMonth } from "@/lib/accounting/obligations";
 import { formatCurrency, parseNonNegativeAmount, parsePositiveAmount } from "@/lib/accounting/format";
 import { createId } from "@/lib/accounting/id";
+import type { StatementPurchaseDraft } from "@/lib/accounting/statementCheck";
 import type {
   AccountingData,
   ExpenseCategory,
@@ -37,34 +38,44 @@ import {
 type TransactionFormProps = {
   data: AccountingData;
   editingTransaction?: Transaction | null;
+  statementPurchase?: StatementPurchaseDraft;
   onSave: (transaction: Transaction) => boolean;
   onCancelEdit?: () => void;
   onCreateAccount: () => void;
 };
 
+function parsePaymentAccount(value: string): Pick<Extract<Transaction, { type: "expense" }>, "paymentAccountType" | "paymentAccountId"> {
+  const separator = value.indexOf(":");
+  return {
+    paymentAccountType: value.startsWith("liability:") ? "liability" : "asset",
+    paymentAccountId: separator === -1 ? "" : value.slice(separator + 1),
+  };
+}
+
 export default function TransactionForm({
   data,
   editingTransaction,
+  statementPurchase,
   onSave,
   onCancelEdit,
   onCreateAccount,
 }: TransactionFormProps) {
   const [type, setType] = useState<TransactionType>(editingTransaction?.type ?? "expense");
-  const [date, setDate] = useState(editingTransaction?.date ?? todayIso());
-  const [description, setDescription] = useState(editingTransaction?.description ?? "");
+  const [date, setDate] = useState(editingTransaction?.date ?? statementPurchase?.line.date ?? todayIso());
+  const [description, setDescription] = useState(editingTransaction?.description ?? statementPurchase?.line.description ?? "");
   const [amount, setAmount] = useState(
     editingTransaction && editingTransaction.type !== "debt-payment"
       ? String(editingTransaction.amount)
-      : "",
+      : statementPurchase ? String(Math.abs(statementPurchase.line.amountCents) / 100) : "",
   );
   const [status, setStatus] = useState<TransactionStatus>(editingTransaction?.status ?? "posted");
   const [note, setNote] = useState(editingTransaction?.note ?? "");
-  const [assetAccountId, setAssetAccountId] = useState(initialAssetId(editingTransaction));
+  const [assetAccountId, setAssetAccountId] = useState(statementPurchase?.cashAccountId ?? initialAssetId(editingTransaction));
   const [secondAssetAccountId, setSecondAssetAccountId] = useState(
     editingTransaction?.type === "transfer" ? editingTransaction.destinationAssetAccountId : "",
   );
   const [liabilityAccountId, setLiabilityAccountId] = useState(initialLiabilityId(editingTransaction));
-  const [paymentAccount, setPaymentAccount] = useState(initialPaymentAccount(editingTransaction));
+  const [paymentAccount, setPaymentAccount] = useState(statementPurchase ? `asset:${statementPurchase.cashAccountId}` : initialPaymentAccount(editingTransaction));
   const [mealPlanAccountId, setMealPlanAccountId] = useState(
     editingTransaction?.type === "meal-plan-funding" || editingTransaction?.type === "meal-plan-use" ? editingTransaction.mealPlanAccountId : "",
   );
@@ -96,7 +107,7 @@ export default function TransactionForm({
   const hasAssets = data.assetAccounts.length > 0;
   const hasLiabilities = data.liabilityAccounts.length > 0;
   const hasMealPlans = (data.mealPlanAccounts ?? []).length > 0;
-  const quickPurchase = type === "expense" && !editingTransaction;
+  const quickPurchase = type === "expense" && !editingTransaction && !statementPurchase;
   const defaultPaymentAccount = quickPurchase && data.assetAccounts.length === 1 && !hasLiabilities &&
     data.assetAccounts[0].openingBalanceDate <= date ? `asset:${data.assetAccounts[0].id}` : "";
   const selectedPaymentAccount = paymentAccount || defaultPaymentAccount;
@@ -129,13 +140,11 @@ export default function TransactionForm({
       };
     }
     if (type === "expense") {
-      const [paymentAccountType, paymentAccountId = ""] = selectedPaymentAccount.split(":");
       return {
         ...common,
         type,
         amount: parsePositiveAmount(amount) ?? Number.NaN,
-        paymentAccountType: paymentAccountType === "liability" ? "liability" : "asset",
-        paymentAccountId,
+        ...parsePaymentAccount(selectedPaymentAccount),
         category: expenseCategory,
         billPayment: billId ? { obligationId: billId, month: billMonth } : undefined,
       };
@@ -164,8 +173,7 @@ export default function TransactionForm({
       };
     }
     if (type === "meal-plan-funding") {
-      const [paymentAccountType, paymentAccountId = ""] = paymentAccount.split(":");
-      return { ...common, type, amount: parsePositiveAmount(amount) ?? Number.NaN, paymentAccountType: paymentAccountType === "liability" ? "liability" : "asset", paymentAccountId, mealPlanAccountId };
+      return { ...common, type, amount: parsePositiveAmount(amount) ?? Number.NaN, ...parsePaymentAccount(paymentAccount), mealPlanAccountId };
     }
     if (type === "meal-plan-use") {
       return { ...common, type, amount: parsePositiveAmount(amount) ?? Number.NaN, mealPlanAccountId, category: expenseCategory === "groceries" ? "groceries" : "dining-out" };
@@ -251,7 +259,8 @@ export default function TransactionForm({
     <div className="space-y-4 md:space-y-6">
       <SectionHeading
         eyebrow={editingTransaction ? "Edit ledger entry" : "Record"}
-        title={editingTransaction ? "Correct what happened" : "What happened?"}
+        title={editingTransaction ? "Correct what happened" : statementPurchase ? "Record a statement purchase" : "What happened?"}
+        description={statementPurchase ? "Check the statement details and choose the transaction type before saving." : undefined}
       />
 
       <div className="md:hidden">
@@ -372,7 +381,7 @@ export default function TransactionForm({
 
           <div className="mt-6 flex flex-wrap gap-2">
             <PrimaryButton type="submit" className="min-h-11">{editingTransaction ? "Update transaction" : "Add to ledger"}</PrimaryButton>
-            {editingTransaction && onCancelEdit && <SecondaryButton type="button" onClick={onCancelEdit}>Cancel editing</SecondaryButton>}
+            {onCancelEdit && <SecondaryButton type="button" onClick={onCancelEdit}>{statementPurchase ? "Cancel statement draft" : "Cancel editing"}</SecondaryButton>}
           </div>
         </form>
       </SectionCard>

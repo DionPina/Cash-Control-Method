@@ -55,7 +55,7 @@ export default function TransactionLedger({
   const invalidDates = Boolean(filters.startDate && filters.endDate && filters.startDate > filters.endDate);
   const rows = useMemo(() => invalidDates ? [] : searchTransactions(data, filters), [data, filters, invalidDates]);
   const advancedCount = [filters.account, filters.type, filters.category, filters.startDate, filters.endDate].filter(Boolean).length;
-  const isFiltered = Boolean(filters.query.trim() || filters.scope !== "all" || advancedCount);
+  const isFiltered = Boolean(filters.query.trim() || filters.scope !== "all" || advancedCount || filters.statementTransactionIds);
   const activeDates = invalidDates ? "" : dateRangeLabel(filters.startDate, filters.endDate);
   const replaceFilters = (nextFilters: TransactionFilters) => {
     setReviewFeedback(null);
@@ -162,6 +162,13 @@ export default function TransactionLedger({
         </div>
 
         {activeDates && <p className="mt-3 text-sm font-medium text-slate-700">{activeDates}</p>}
+        {filters.statementTransactionIds && (
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 text-sm">
+            <p className="text-slate-700">Entries selected from the statement check</p>
+            <button type="button" className="min-h-11 font-semibold text-sky-800 underline underline-offset-4"
+              onClick={() => update("statementTransactionIds", undefined)}>Show other entries in this period</button>
+          </div>
+        )}
 
         <details className="mt-4 border-t border-slate-200 pt-2">
           <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-800">

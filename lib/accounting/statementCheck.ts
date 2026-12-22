@@ -21,6 +21,7 @@ export type StatementLine = {
 };
 
 export type StatementDateMatch = { statementId: string; transactionId: string };
+export type StatementPurchaseDraft = { cashAccountId: string; line: StatementLine };
 const NEARBY_DAYS = 3;
 
 type EntryGroup = {
@@ -92,7 +93,6 @@ export function compareAccountStatement(
   let pendingCount = 0;
   for (const transaction of transactions) {
     if (transaction.date < earliestMatch || transaction.date > latestMatch) continue;
-    if (transaction.status === "pending" && !inPeriod(transaction.date)) continue;
     const amountCents = balanceChange(transaction, selected.account.id);
     if (amountCents === 0) continue;
     const group = groupFor(transaction.date, amountCents);
@@ -102,7 +102,7 @@ export function compareAccountStatement(
     }
     else {
       group.pending.push(transaction);
-      pendingCount += 1;
+      if (inPeriod(transaction.date)) pendingCount += 1;
     }
   }
 
@@ -151,7 +151,13 @@ export function compareAccountStatement(
     statementLines,
     confirmed,
     possibleDateMatches,
-    possibleMissing: ordered.filter((group) => group.statement.length > group.posted.length),
+    possibleMissing: ordered.filter((group) => group.statement.length > group.posted.length).map((group) => {
+      const pendingCandidates: Transaction[] = [];
+      for (let offset = -NEARBY_DAYS; offset <= NEARBY_DAYS; offset += 1) {
+        pendingCandidates.push(...(groups.get(bucketKey(addDays(group.date, offset), group.amountCents))?.pending ?? []));
+      }
+      return { ...group, pendingCandidates };
+    }),
     possibleDuplicates: ordered.filter((group) => inPeriod(group.date)).flatMap(probableDuplicates),
   };
 }

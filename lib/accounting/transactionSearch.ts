@@ -22,6 +22,7 @@ export type TransactionFilters = {
   type: "" | TransactionType;
   scope: TransactionScope;
   sort: TransactionSort;
+  statementTransactionIds?: string[];
 };
 
 export const DEFAULT_TRANSACTION_FILTERS: TransactionFilters = {
@@ -63,12 +64,14 @@ function normalizeSearch(value: string): string {
 }
 
 export function searchTransactions(data: AccountingData, filters: TransactionFilters): Transaction[] {
+  const selectedIds = filters.statementTransactionIds ? new Set(filters.statementTransactionIds) : null;
   const terms = filters.query.trim().replace(/\$\s+(?=[\d.])/g, "$").split(/\s+/).filter(Boolean).map((term) => {
     const amount = parsePositiveAmount(term);
     const currencyOnly = amount !== null && /[$.,]/.test(term);
     return { text: currencyOnly ? null : normalizeSearch(term), cents: amount === null ? null : toCents(amount) };
   });
   const rows = sortTransactionsNewestFirst(data.transactions).filter((transaction) => {
+    if (selectedIds && !selectedIds.has(transaction.id)) return false;
     if (filters.startDate && transaction.date < filters.startDate) return false;
     if (filters.endDate && transaction.date > filters.endDate) return false;
     if (filters.type && transaction.type !== filters.type) return false;

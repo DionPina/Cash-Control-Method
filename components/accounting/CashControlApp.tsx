@@ -6,6 +6,7 @@ import { useAccountingStore } from "@/hooks/useAccountingStore";
 import { todayIso } from "@/lib/accounting/dates";
 import { createSampleData } from "@/lib/accounting/sampleData";
 import { createAccountingBackup, parseAccountingBackup } from "@/lib/accounting/persistence";
+import type { StatementPurchaseDraft } from "@/lib/accounting/statementCheck";
 import { DEFAULT_TRANSACTION_FILTERS, type TransactionScope } from "@/lib/accounting/transactionSearch";
 import type { Transaction } from "@/lib/accounting/types";
 
@@ -60,6 +61,8 @@ export default function CashControlApp() {
   const [reviewOrigin, setReviewOrigin] = useState<ReportView | "statement" | null>(null);
   const [planFocus, setPlanFocus] = useState<PlanFocus | null>(null);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
+  const [statementPurchase, setStatementPurchase] = useState<StatementPurchaseDraft | null>(null);
+  const recordingFromStatement = activeArea === "record" && params.get("source") === "statement" && statementPurchase !== null;
   const [workspaceVersion, setWorkspaceVersion] = useState(0);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [lastBackupAt, setLastBackupAt] = useState<string | null>(null);
@@ -67,6 +70,7 @@ export default function CashControlApp() {
   const importInput = useRef<HTMLInputElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const focusPanel = useRef(false);
+  const focusStatementResult = useRef(false);
 
   useEffect(() => {
     try {
@@ -81,8 +85,11 @@ export default function CashControlApp() {
   useEffect(() => {
     if (!focusPanel.current || !panel.current) return;
     focusPanel.current = false;
-    panel.current.focus({ preventScroll: true });
-    panel.current.scrollIntoView({ block: "start", behavior: "instant" });
+    const result = focusStatementResult.current ? panel.current.querySelector<HTMLElement>("#statement-check-result") : null;
+    focusStatementResult.current = false;
+    const target = result ?? panel.current;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: result ? "center" : "start", behavior: "instant" });
   }, [activeArea, isOnboarded, store.hydrated]);
 
   if (!store.hydrated) {
@@ -93,20 +100,22 @@ export default function CashControlApp() {
     );
   }
 
-  const areaHref = (area: AppArea, period: ReportView = "daily") => {
+  const areaHref = (area: AppArea, period: ReportView = "daily", fromStatement = false) => {
     const next = new URLSearchParams(location);
     if (area === "home") next.delete("view");
     else next.set("view", area);
     if (area === "reviews" && period !== "daily") next.set("period", period);
     else next.delete("period");
+    if (area === "record" && fromStatement) next.set("source", "statement");
+    else next.delete("source");
     const query = next.toString();
     return query ? `/?${query}#app` : "/#app";
   };
 
-  const navigate = (area: AppArea, period: ReportView = "daily") => {
-    if (area === activeArea && (area !== "reviews" || reviewView === period)) return;
+  const navigate = (area: AppArea, period: ReportView = "daily", fromStatement = false) => {
+    if (area === activeArea && (area !== "reviews" || reviewView === period) && (area !== "record" || fromStatement === recordingFromStatement)) return;
     if (area !== activeArea) focusPanel.current = true;
-    window.history.pushState(null, "", areaHref(area, period));
+    window.history.pushState(null, "", areaHref(area, period, fromStatement));
     window.dispatchEvent(new Event(NAVIGATION_EVENT));
   };
 
@@ -127,10 +136,28 @@ export default function CashControlApp() {
     navigate("activity");
   };
 
-  const openStatementActivity: OpenStatementActivity = (selected, startDate, endDate, scope = "all") => {
-    setFilters({ ...DEFAULT_TRANSACTION_FILTERS, scope, startDate, endDate, account: `${selected.kind}:${selected.account.id}` });
+  const openStatementActivity: OpenStatementActivity = (selected, startDate, endDate, scope = "all", statementTransactionIds) => {
+    setFilters({ ...DEFAULT_TRANSACTION_FILTERS, scope, startDate, endDate, account: `${selected.kind}:${selected.account.id}`, statementTransactionIds });
     setReviewOrigin("statement");
     navigate("activity");
+  };
+
+  const startStatementPurchase = (draft: StatementPurchaseDraft) => {
+    if (statementPurchase?.line.id !== draft.line.id) {
+      if (statementPurchase && !window.confirm("Replace the unfinished statement draft with this purchase?")) return;
+      setStatementPurchase(draft);
+    }
+    navigate("record", "daily", true);
+  };
+
+  const returnToStatementCheck = () => {
+    focusStatementResult.current = true;
+    navigate("accounts");
+  };
+
+  const returnFromStatementPurchase = () => {
+    setStatementPurchase(null);
+    returnToStatementCheck();
   };
 
   const openPlan = (target: PlanTarget) => {
@@ -141,6 +168,7 @@ export default function CashControlApp() {
 
   const resetWorkspace = () => {
     setEditingTransaction(null);
+    setStatementPurchase(null);
     setFilters({ ...DEFAULT_TRANSACTION_FILTERS });
     setReviewOrigin(null);
     setPlanFocus(null);
@@ -356,11 +384,11 @@ export default function CashControlApp() {
               onWeeklyReview={() => navigate("reviews", "weekly")}
             />
           )}
-          <Activity key={`record-${workspaceVersion}`} mode={activeArea === "record" && !editingTransaction ? "visible" : "hidden"}>
+          <Activity key={`record-${workspaceVersion}`} mode={activeArea === "record" && !editingTransaction && !recordingFromStatement ? "visible" : "hidden"}>
             <TransactionForm data={store.data} onSave={store.upsertTransaction} onCreateAccount={() => navigate("accounts")} />
           </Activity>
           {editingTransaction && (
-            <Activity mode={activeArea === "record" ? "visible" : "hidden"}>
+            <Activity mode={activeArea === "record" && !recordingFromStatement ? "visible" : "hidden"}>
               <TransactionForm
                 key={editingTransaction.id}
                 data={store.data}
@@ -377,6 +405,17 @@ export default function CashControlApp() {
                 }}
                 onCreateAccount={() => navigate("accounts")}
               />
+            </Activity>
+          )}
+          {statementPurchase && (
+            <Activity mode={recordingFromStatement ? "visible" : "hidden"}>
+              <TransactionForm key={statementPurchase.line.id} data={store.data} statementPurchase={statementPurchase}
+                onSave={(transaction) => {
+                  if (!store.upsertTransaction(transaction)) return false;
+                  returnFromStatementPurchase();
+                  return true;
+                }}
+                onCancelEdit={returnFromStatementPurchase} onCreateAccount={() => navigate("accounts")} />
             </Activity>
           )}
           <Activity key={`plan-${workspaceVersion}-${todayIso().slice(0, 7)}`} mode={activeArea === "plan" ? "visible" : "hidden"}>
@@ -401,7 +440,7 @@ export default function CashControlApp() {
               saveStatus={store.saveStatus}
               changeError={store.changeError}
               reviewReturnLabel={reviewOrigin === "statement" ? "Back to statement check" : reviewOrigin ? `Back to ${reviewOrigin} review` : undefined}
-              onReturnToReview={reviewOrigin === "statement" ? () => navigate("accounts") : reviewOrigin ? () => navigate("reviews", reviewOrigin) : undefined}
+              onReturnToReview={reviewOrigin === "statement" ? returnToStatementCheck : reviewOrigin ? () => navigate("reviews", reviewOrigin) : undefined}
               onEdit={(transaction) => {
                 if (editingTransaction && editingTransaction.id !== transaction.id &&
                     !window.confirm(`Discard the edit to “${editingTransaction.description}” and edit “${transaction.description}” instead?`)) return;
@@ -418,6 +457,7 @@ export default function CashControlApp() {
             <AccountsPanel
               data={store.data}
               onOpenStatementActivity={openStatementActivity}
+              onRecordStatementPurchase={startStatementPurchase}
               onSaveAsset={store.upsertAssetAccount}
               onSaveLiability={store.upsertLiabilityAccount}
               onDeleteAsset={store.deleteAssetAccount}
