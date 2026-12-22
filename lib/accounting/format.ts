@@ -27,6 +27,15 @@ export function parseNonNegativeAmount(raw: string): number | null {
   return parseCurrencyAmount(raw, true);
 }
 
+export function parseSignedAmount(raw: string): number | null {
+  const cleaned = raw.trim().replace(/−/g, "-").replace(/^\$\s*([+-])\s*/, (_match, sign: string) => `${sign}$`);
+  const parenthesized = cleaned.startsWith("(") && cleaned.endsWith(")");
+  const sign = parenthesized || cleaned.startsWith("-") ? -1 : 1;
+  const unsigned = parenthesized ? cleaned.slice(1, -1) : cleaned.replace(/^[+-]\s*/, "");
+  const amount = parseCurrencyAmount(unsigned);
+  return amount === null ? null : amount === 0 ? 0 : sign * amount;
+}
+
 function parseCurrencyAmount(raw: string, emptyIsZero = false): number | null {
   const cleaned = raw.trim().replace(/^\$\s*/, "");
   if (!cleaned) return emptyIsZero ? 0 : null;

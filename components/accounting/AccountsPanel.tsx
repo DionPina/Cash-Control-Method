@@ -32,6 +32,7 @@ import {
   validateLiabilityAccount,
 } from "@/lib/accounting/validation";
 
+import StatementCheck, { type OpenStatementActivity } from "./StatementCheck";
 import {
   DangerButton,
   EmptyState,
@@ -47,6 +48,7 @@ import {
 
 type AccountsPanelProps = {
   data: AccountingData;
+  onOpenStatementActivity: OpenStatementActivity;
   onSaveAsset: (account: AssetAccount) => boolean;
   onSaveLiability: (account: LiabilityAccount) => boolean;
   onDeleteAsset: (id: string) => boolean;
@@ -57,6 +59,7 @@ type AccountsPanelProps = {
 
 export default function AccountsPanel({
   data,
+  onOpenStatementActivity,
   onSaveAsset,
   onSaveLiability,
   onDeleteAsset,
@@ -176,6 +179,8 @@ export default function AccountsPanel({
         setMessage(`${account.name} was updated in this tab.`);
         closeForm();
       }} />}
+
+      <StatementCheck data={data} onOpenActivity={onOpenStatementActivity} />
 
       <div className="grid gap-6 lg:grid-cols-2">
         <SectionCard>

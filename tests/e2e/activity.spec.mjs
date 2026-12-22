@@ -30,7 +30,7 @@ async function openWorkspace(page, path = "/", options = {}) {
         createdAt: `${entry.date}T12:00:00Z`,
       })),
     }));
-  }, { account, transactions: options.transactions ?? fixtures, monthlyPlans: options.monthlyPlans ?? [],
+  }, { account: options.account ?? account, transactions: options.transactions ?? fixtures, monthlyPlans: options.monthlyPlans ?? [],
     obligations: options.obligations ?? [], profile: options.profile ?? {} });
   await page.goto(path);
 }
@@ -166,6 +166,108 @@ test("phone review lets an expense be categorized from Activity and reflected in
   await activity.getByRole("button", { name: "Back to weekly review" }).click();
   await expect(page.getByRole("button", { name: /Review uncategorized/ })).toHaveCount(0);
   await expect(page.getByText("Textbooks and school supplies", { exact: true }).filter({ visible: true })).toBeVisible();
+});
+
+test("a phone statement check finds candidate discrepancies and updates after reviewing pending activity", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await openWorkspace(page, "/?view=accounts#app", {
+    transactions: [...fixtures, { ...fixtures[0], id: "market-copy" }],
+  });
+  await page.getByText("Compare an account statement", { exact: true }).click();
+  const statement = page.getByRole("form", { name: "Statement dates and balance" });
+  await statement.getByRole("textbox", { name: /^Statement ending balance/ }).fill("179.50");
+  await statement.getByRole("button", { name: "Compare balances" }).click();
+  await expect(page.getByRole("heading", { name: "Statement is $21.50 lower" })).toBeVisible();
+  await expect(page.getByText("$201.00", { exact: true }).filter({ visible: true }).first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Possible duplicate transactions" })).toBeVisible();
+  const entry = page.getByRole("form", { name: "Add a statement entry" });
+  await entry.getByLabel("Entry date").fill("2026-02-09");
+  await entry.getByRole("textbox", { name: "Entry description (optional)" }).fill("Campus Market");
+  await entry.getByRole("textbox", { name: "Entry amount" }).fill("18.50");
+  await entry.getByRole("button", { name: "Add statement entry" }).click();
+  await entry.getByLabel("Entry date").fill("2026-02-10");
+  await entry.getByRole("textbox", { name: "Entry description (optional)" }).fill("Bus pass");
+  await entry.getByRole("textbox", { name: "Entry amount" }).fill("40");
+  await entry.getByRole("button", { name: "Add statement entry" }).click();
+  await expect(page.getByRole("heading", { name: "Possible missing entries" })).toBeVisible();
+  await expect(page.getByText("1 statement entry · 0 posted matches · 1 still pending", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+
+  await page.getByRole("button", { name: "Review pending entries (1)" }).click();
+  const activity = page.getByRole("region", { name: "Activity view" });
+  await expect(activity.getByRole("listitem")).toHaveCount(1);
+  await activity.getByRole("button", { name: "Mark posted: Bus pass" }).click();
+  await activity.getByRole("button", { name: "Back to statement check" }).click();
+  await expect(statement.getByRole("textbox", { name: /^Statement ending balance/ })).toHaveValue("179.50");
+  await expect(page.getByRole("heading", { name: "Statement is $18.50 higher" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Possible missing entries" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Possible duplicate transactions" })).toBeVisible();
+});
+
+test("statement CSV rows can be matched to posted activity from a nearby date", async ({ page }) => {
+  await openWorkspace(page, "/?view=accounts#app");
+  await page.getByText("Compare an account statement", { exact: true }).click();
+  const statement = page.getByRole("form", { name: "Statement dates and balance" });
+  await statement.getByRole("textbox", { name: /^Statement ending balance/ }).fill("219.50");
+  await statement.getByRole("button", { name: "Compare balances" }).click();
+  const fileInput = page.getByLabel("Statement CSV file");
+  await fileInput.setInputFiles({
+    name: "bank.csv", mimeType: "text/csv",
+    buffer: Buffer.from("Date,Description,Amount\n2026-02-10,Campus Market,-18.50\n"),
+  });
+  await expect(page.getByRole("heading", { name: "Possible matches on nearby dates" })).toBeVisible();
+  await page.getByRole("button", { name: "Match Campus Market on Feb 9, 2026" }).click();
+  await expect(page.getByRole("heading", { name: "Confirmed date matches" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Possible missing entries" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Ending balances match" })).toBeVisible();
+  await fileInput.setInputFiles({
+    name: "bank.csv", mimeType: "text/csv",
+    buffer: Buffer.from("Date,Description,Amount\n2026-02-10,Campus Market,-18.50\n2026-02-10,Fee,(1.00)\n"),
+  });
+  await expect(page.getByRole("status").filter({ hasText: "Read 2 statement entries." })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Confirmed date matches" })).toBeVisible();
+  const { transactions } = await page.evaluate(() => JSON.parse(localStorage.getItem("cash-control-accounting:v1")));
+  expect(transactions.find(({ id }) => id === "market").date).toBe("2026-02-09");
+  await page.getByRole("button", { name: "Undo match" }).click();
+  await expect(page.getByRole("heading", { name: "Possible matches on nearby dates" })).toBeVisible();
+});
+
+test("monthly review compares elapsed days, opens a plan estimate, and saves a dated snapshot", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openWorkspace(page, "/?view=reviews&period=monthly#app", {
+    account: { ...account, openingBalanceDate: "2026-01-01" },
+    transactions: [
+      { ...fixtures[0], id: "january", description: "January groceries", date: "2026-01-08", amount: 10 },
+      { ...fixtures[0], id: "late-january", date: "2026-01-20", amount: 55 },
+      { ...fixtures[0], date: "2026-02-09", amount: 30 },
+      { ...fixtures[0], id: "future", date: "2026-02-20", amount: 99 },
+    ],
+  });
+  await expect(page.getByRole("heading", { name: /had \$30\.00 in expenses/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Compared with the previous month" })).toBeVisible();
+  await expect(page.getByText("$30.00 vs. $10.00", { exact: false })).toBeVisible();
+  await page.getByRole("button", { name: "Review groceries estimate" }).click();
+  await expect(page.getByRole("region", { name: "Plan view" }).getByRole("textbox", { name: "Groceries", exact: true })).toBeFocused();
+  await page.getByRole("link", { name: "Review", exact: true }).click();
+  await page.getByRole("button", { name: "Monthly", exact: true }).click();
+  await page.getByRole("button", { name: "← Previous", exact: true }).click();
+  await expect(page.getByLabel("Choose a month")).toHaveValue("2026-01");
+  await page.getByRole("button", { name: "Complete review and save snapshot" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Snapshot saved Feb 10, 2026." })).toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "← Previous", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Snapshot saved Feb 10, 2026." })).toBeVisible();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("cash-control-accounting:v1")).reviewSnapshots[0].spendingCents)).toBe(6500);
+  await page.getByRole("link", { name: "Activity", exact: true }).click();
+  await page.getByRole("listitem").filter({ hasText: "January groceries" }).getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("region", { name: "Record view" }).getByRole("textbox", { name: "Amount", exact: true }).fill("12.50");
+  await page.getByRole("button", { name: "Update transaction", exact: true }).click();
+  await page.getByRole("link", { name: "Review", exact: true }).click();
+  await page.getByRole("button", { name: "Monthly", exact: true }).click();
+  await expect(page.getByText(/Ledger totals have changed since this snapshot/)).toBeVisible();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("cash-control-accounting:v1")).reviewSnapshots[0].spendingCents)).toBe(6500);
+  await page.getByRole("button", { name: "Update snapshot", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("cash-control-accounting:v1")).reviewSnapshots[0].spendingCents)).toBe(6750);
 });
 
 test("switching views preserves new transaction, edit, and plan drafts", async ({ page }) => {

@@ -170,6 +170,20 @@ export type AccountingData = {
   obligations?: Obligation[];
   monthlyPlans?: MonthlyPlan[];
   goals?: SavingsGoal[];
+  reviewSnapshots?: ReviewSnapshot[];
+};
+
+export type ReviewSnapshot = {
+  period: "weekly" | "monthly";
+  startDate: string;
+  endDate: string;
+  completedAt: string;
+  incomeCents: number;
+  spendingCents: number;
+  endingCashCents: number;
+  endingDebtCents: number;
+  pendingCount: number;
+  uncategorizedCount: number;
 };
 
 export type StudentPriority =

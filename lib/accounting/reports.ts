@@ -1,5 +1,5 @@
 import { EXPENSE_CATEGORIES, getLabel } from "./constants.ts";
-import { addDays, endOfMonth, endOfWeek, startOfMonth, startOfWeek } from "./dates.ts";
+import { addDays, endOfMonth, endOfWeek, shiftMonth, startOfMonth, startOfWeek } from "./dates.ts";
 import { calculateFinancialPosition } from "./engine.ts";
 import { formatCurrency } from "./format.ts";
 import type {
@@ -234,6 +234,24 @@ export function generateWeeklyReport(data: AccountingData, selectedDate: string)
 export function generateMonthlyReport(data: AccountingData, selectedDate: string): PeriodReport {
   const startDate = startOfMonth(selectedDate);
   return generatePeriodReport(data, startDate, endOfMonth(startDate));
+}
+
+export function comparePreviousMonth(data: AccountingData, report: PeriodReport, today: string) {
+  if (report.startDate > today) return null;
+  const previousStart = shiftMonth(report.startDate, -1);
+  const accounts = [...data.assetAccounts, ...data.liabilityAccounts, ...(data.mealPlanAccounts ?? [])];
+  if (!accounts.some(({ openingBalanceDate }) => openingBalanceDate <= previousStart)) return null;
+
+  const previousEnd = endOfMonth(previousStart);
+  if (report.endDate < today) {
+    return { current: report, previous: generatePeriodReport(data, previousStart, previousEnd), partial: false };
+  }
+  const days = Math.min(Number(today.slice(-2)), Number(previousEnd.slice(-2)));
+  return {
+    current: generatePeriodReport(data, report.startDate, addDays(report.startDate, days - 1)),
+    previous: generatePeriodReport(data, previousStart, addDays(previousStart, days - 1)),
+    partial: true,
+  };
 }
 
 export type IncomeFundingGroups = {

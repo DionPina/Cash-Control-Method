@@ -5,14 +5,16 @@ import { useMemo, useState } from "react";
 import { EXPENSE_CATEGORIES, TRANSACTION_TYPE_LABELS, getLabel } from "@/lib/accounting/constants";
 import { addDays, formatDate, formatMonth, isValidIsoDate, shiftMonth, startOfWeek, todayIso } from "@/lib/accounting/dates";
 import { accountNameForTransaction } from "@/lib/accounting/engine";
-import { formatCurrency, formatSignedCurrency } from "@/lib/accounting/format";
+import { formatCurrency, formatSignedCurrency, toCents } from "@/lib/accounting/format";
 import { isBillMonth } from "@/lib/accounting/obligations";
 import { budgetAmountForWeek, budgetVariances, planForMonth } from "@/lib/accounting/planning";
-import { generateMonthlyReport, generatePeriodReport, generateWeeklyReport, groupIncomeAndFunding } from "@/lib/accounting/reports";
+import { comparePreviousMonth, generateMonthlyReport, generatePeriodReport, generateWeeklyReport, groupIncomeAndFunding } from "@/lib/accounting/reports";
+import { reviewTotals } from "@/lib/accounting/reviewSnapshots";
 import type { TransactionScope } from "@/lib/accounting/transactionSearch";
-import type { AccountingData, ExpenseBreakdownItem, PeriodReport } from "@/lib/accounting/types";
+import type { AccountingData, ExpenseBreakdownItem, PeriodReport, ReviewSnapshot } from "@/lib/accounting/types";
 
 import type { PlanTarget } from "./planNavigation";
+import ReviewCompletion from "./ReviewCompletion";
 import { EmptyState, SecondaryButton, SectionCard, SectionHeading, TextInput } from "./ui";
 import WeeklyPayday from "./WeeklyPayday";
 
@@ -20,13 +22,15 @@ export type ReportView = "daily" | "weekly" | "monthly";
 
 type ShowTransactions = (scope: TransactionScope, startDate: string, endDate: string) => void;
 
-export default function ReportsPanel({ data, view, onViewChange, onShowTransactions, onOpenPlan, onOpenAccounts }: {
+export default function ReportsPanel({ data, view, onViewChange, onShowTransactions, onOpenPlan, onOpenAccounts, onCompleteReview, saveStatus }: {
   data: AccountingData;
   view: ReportView;
   onViewChange: (view: ReportView) => void;
   onShowTransactions: ShowTransactions;
   onOpenPlan: (target: PlanTarget) => void;
   onOpenAccounts: () => void;
+  onCompleteReview: (period: ReviewSnapshot["period"], date: string) => boolean;
+  saveStatus: "saving" | "saved" | "unsaved";
 }) {
   const today = todayIso();
   const [dayDate, setDayDate] = useState(today);
@@ -35,6 +39,9 @@ export default function ReportsPanel({ data, view, onViewChange, onShowTransacti
   const weekly = useMemo(() => generateWeeklyReport(data, weekDate), [data, weekDate]);
   const daily = useMemo(() => generatePeriodReport(data, dayDate, dayDate), [data, dayDate]);
   const monthly = useMemo(() => generateMonthlyReport(data, `${monthDate}-01`), [data, monthDate]);
+  const completionReport = view === "weekly" ? weekly : monthly;
+  const snapshot = view !== "daily" ? data.reviewSnapshots?.find((item) =>
+    item.period === view && item.startDate === completionReport.startDate) : undefined;
 
   return (
     <div className="space-y-6">
@@ -52,7 +59,10 @@ export default function ReportsPanel({ data, view, onViewChange, onShowTransacti
           }} onShowTransactions={onShowTransactions} onOpenPlan={onOpenPlan} onOpenAccounts={onOpenAccounts} />
           : <MonthlyReview data={data} report={monthly} month={monthDate} onMonth={(value) => {
             if (isBillMonth(value)) setMonthDate(value);
-          }} />}
+          }} today={today} onOpenPlan={onOpenPlan} />}
+      {view !== "daily" && <ReviewCompletion period={view} today={today} startDate={completionReport.startDate} endDate={completionReport.endDate}
+        snapshot={snapshot} currentTotals={snapshot ? reviewTotals(completionReport, data.transactions) : undefined}
+        onComplete={() => onCompleteReview(view, completionReport.startDate)} saveStatus={saveStatus} />}
     </div>
   );
 }
@@ -153,18 +163,29 @@ function ReviewLinks({ report, pending, onShowTransactions, earlier }: {
   );
 }
 
-function MonthlyReview({ data, report, month, onMonth }: { data: AccountingData; report: PeriodReport; month: string; onMonth: (value: string) => void }) {
+function MonthlyReview({ data, report: fullMonth, month, today, onMonth, onOpenPlan }: {
+  data: AccountingData;
+  report: PeriodReport;
+  month: string;
+  today: string;
+  onMonth: (value: string) => void;
+  onOpenPlan: (target: PlanTarget) => void;
+}) {
+  const inProgress = fullMonth.startDate <= today && today <= fullMonth.endDate;
+  const report = inProgress ? generatePeriodReport(data, fullMonth.startDate, today) : fullMonth;
   const plan = planForMonth(data, month);
   const variances = budgetVariances(plan, report);
   const groups = groupIncomeAndFunding(report);
+  const comparison = comparePreviousMonth(data, fullMonth, today);
   const largest = report.expenseBreakdown[0];
-  const story = `You received ${formatCurrency(report.incomeFunding)} and had ${formatCurrency(report.totalExpensesIncurred)} in expenses. Cash ${report.netCashChange >= 0 ? "increased" : "decreased"} by ${formatCurrency(Math.abs(report.netCashChange))}${largest ? `, and ${getLabel(EXPENSE_CATEGORIES, largest.category)} was the largest spending area` : ""}.`;
+  const story = `You received ${formatCurrency(report.incomeFunding)} and had ${formatCurrency(report.totalExpensesIncurred)} in expenses. ${report.netCashChange === 0 ? "Cash stayed the same." : `Cash ${report.netCashChange > 0 ? "increased" : "decreased"} by ${formatCurrency(Math.abs(report.netCashChange))}.`}${largest ? ` ${getLabel(EXPENSE_CATEGORIES, largest.category)} was the largest spending area.` : ""}`;
 
   return <div className="space-y-6">
     <PeriodNavigator title={formatMonth(`${month}-01`)} input={<TextInput aria-label="Choose a month" type="month" value={month} onChange={(event) => onMonth(event.target.value)} />} onPrevious={() => onMonth(shiftMonth(`${month}-01`, -1).slice(0, 7))} onNext={() => onMonth(shiftMonth(`${month}-01`, 1).slice(0, 7))} />
-    <section className="rounded-[2rem] bg-[#020b24] p-6 text-white sm:p-8"><p className="text-xs font-semibold uppercase tracking-[0.2em] text-sky-300">Your month in one sentence</p><h3 className="mt-3 max-w-4xl text-2xl font-semibold leading-snug sm:text-3xl">{story}</h3></section>
-    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5"><Metric label="Ending cash" value={report.endingPosition.totalCash} /><Metric label="Meal-plan value" value={report.endingPosition.totalRestricted ?? 0} /><Metric label="Total expenses" value={report.totalExpensesIncurred} /><Metric label="Ending debt" value={report.endingPosition.totalLiabilities} /><Metric label="Net position" value={report.endingPosition.netFinancialPosition} /></div>
+    <section className="rounded-[2rem] bg-[#020b24] p-6 text-white sm:p-8"><p className="text-xs font-semibold uppercase tracking-[0.2em] text-sky-300">{inProgress ? `Month to date through ${formatDate(today)}` : "Month at a glance"}</p><h3 className="mt-3 max-w-4xl text-2xl font-semibold leading-snug sm:text-3xl">{story}</h3></section>
+    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5"><Metric label={inProgress ? "Cash to date" : "Ending cash"} value={report.endingPosition.totalCash} /><Metric label="Meal-plan value" value={report.endingPosition.totalRestricted ?? 0} /><Metric label="Total expenses" value={report.totalExpensesIncurred} /><Metric label={inProgress ? "Debt to date" : "Ending debt"} value={report.endingPosition.totalLiabilities} /><Metric label="Net position" value={report.endingPosition.netFinancialPosition} /></div>
 
+    <MonthChange comparison={comparison} />
     <CashMovement report={report} periodLabel="month" />
     <FinancialPositionChange report={report} periodLabel="month" />
 
@@ -174,13 +195,75 @@ function MonthlyReview({ data, report, month, onMonth }: { data: AccountingData;
     </div>
 
     <PlanComparison variances={variances} />
+    <CarryIntoPlan variances={variances} comparison={comparison} onOpenPlan={onOpenPlan} />
 
     <div className="grid gap-6 lg:grid-cols-2">
       <SectionCard><SectionHeading eyebrow="Debt" title="How money owed changed" /><dl className="mt-5 space-y-2"><MoneyRow label="Starting debt" value={report.beginningPosition.totalLiabilities} /><MoneyRow label="New borrowing" value={report.liabilityBorrowing} /><MoneyRow label="New credit purchases" value={report.liabilityPurchases} /><MoneyRow label="Meal plan charged to debt" value={report.liabilityMealPlanFunding} /><MoneyRow label="Principal paid" value={report.debtPrincipalPaid} /><MoneyRow label="Cost of borrowing (interest)" value={report.interestExpensePaid} /><MoneyRow label="Ending debt" value={report.endingPosition.totalLiabilities} /></dl></SectionCard>
-      <SectionCard><SectionHeading eyebrow="What the records show" title="Carry this into next month" /><ul className="mt-5 space-y-2">{report.observations.slice(0, 4).map((item) => <li key={item} className="rounded-xl bg-white px-4 py-3 text-sm text-slate-700">{item}</li>)}</ul></SectionCard>
+      <SectionCard><SectionHeading title="What the records show" /><ul className="mt-5 space-y-2">{report.observations.slice(0, 4).map((item) => <li key={item} className="rounded-xl bg-white px-4 py-3 text-sm text-slate-700">{item}</li>)}</ul></SectionCard>
     </div>
     <ActivityDetails data={data} report={report} />
   </div>;
+}
+
+function MonthChange({ comparison }: { comparison: ReturnType<typeof comparePreviousMonth> }) {
+  return (
+    <SectionCard tone="white">
+      <SectionHeading title="Compared with the previous month" />
+      {comparison ? <>
+        <p className="mt-2 text-sm text-slate-600">{comparison.partial
+          ? `${formatMonth(comparison.current.startDate)} through ${formatDate(comparison.current.endDate)} compared with the same number of days through ${formatDate(comparison.previous.endDate)}.`
+          : `${formatMonth(comparison.current.startDate)} compared with ${formatMonth(comparison.previous.startDate)}.`}</p>
+        <dl className="mt-4 grid gap-3 sm:grid-cols-3">
+          {([
+            ["Income and funding", "incomeFunding"],
+            ["Spending", "totalExpensesIncurred"],
+            ["Net cash change", "netCashChange"],
+          ] as const).map(([label, key]) => {
+            const currentCents = toCents(comparison.current[key]);
+            const previousCents = toCents(comparison.previous[key]);
+            return <div key={key} className="min-w-0 rounded-xl bg-slate-50 p-4 text-sm">
+              <dt className="font-semibold text-slate-950">{label}</dt>
+              <dd className="mt-1 wrap-anywhere text-slate-700">
+                {formatCurrency(currentCents / 100)} vs. {formatCurrency(previousCents / 100)}
+                <span className="mt-1 block font-semibold">{formatSignedCurrency((currentCents - previousCents) / 100)} change</span>
+              </dd>
+            </div>;
+          })}
+        </dl>
+      </> : <p className="mt-2 text-sm text-slate-600">A comparison appears when both months have opening balances in Cash Control.</p>}
+    </SectionCard>
+  );
+}
+
+function CarryIntoPlan({ variances, comparison, onOpenPlan }: {
+  variances: ReturnType<typeof budgetVariances>;
+  comparison: ReturnType<typeof comparePreviousMonth>;
+  onOpenPlan: (target: PlanTarget) => void;
+}) {
+  const canPlan = (category: string) => category !== "interest" && category !== "uncategorized";
+  const overPlan = variances.filter((item) => canPlan(item.category) && item.planned > 0 && item.remaining < 0)
+    .sort((a, b) => a.remaining - b.remaining)[0];
+  const largestIncrease = comparison?.current.expenseBreakdown
+    .filter((item) => canPlan(item.category))
+    .map((item) => ({
+      category: item.category,
+      increase: toCents(item.amount) - toCents(comparison.previous.expenseBreakdown.find((previous) => previous.category === item.category)?.amount ?? 0),
+    }))
+    .filter((item) => item.increase > 0)
+    .sort((a, b) => b.increase - a.increase)[0];
+  const category = overPlan?.category ?? largestIncrease?.category;
+  const label = category ? getLabel(EXPENSE_CATEGORIES, category) : "";
+  const description = overPlan ? `${label} was ${formatCurrency(-overPlan.remaining)} above the plan for this month.`
+    : largestIncrease ? `${label} increased by ${formatCurrency(largestIncrease.increase / 100)} compared with the previous period.`
+      : "Check when you expect money next so your current plan covers the time until then.";
+  return (
+    <SectionCard tone="blue">
+      <SectionHeading title="Carry into your next plan" description={description}
+        action={<SecondaryButton type="button" className="min-h-11" onClick={() => onOpenPlan(category ? `estimate-${category}` : "income-date")}>
+          {category ? `Review ${label.toLowerCase()} estimate` : "Review next income date"}
+        </SecondaryButton>} />
+    </SectionCard>
+  );
 }
 
 function PlanComparison({ variances }: { variances: ReturnType<typeof budgetVariances> }) {

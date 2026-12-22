@@ -15,6 +15,7 @@ import OnboardingFlow from "./OnboardingFlow";
 import PlanPanel from "./PlanPanel";
 import type { PlanFocus, PlanTarget } from "./planNavigation";
 import ReportsPanel, { type ReportView } from "./ReportsPanel";
+import type { OpenStatementActivity } from "./StatementCheck";
 import TransactionForm from "./TransactionForm";
 import TransactionLedger from "./TransactionLedger";
 import { DangerButton, PrimaryButton, SecondaryButton } from "./ui";
@@ -56,7 +57,7 @@ export default function CashControlApp() {
   const requestedReview = params.get("period");
   const reviewView = requestedReview === "weekly" || requestedReview === "monthly" ? requestedReview : "daily";
   const [filters, setFilters] = useState({ ...DEFAULT_TRANSACTION_FILTERS });
-  const [reviewOrigin, setReviewOrigin] = useState<ReportView | null>(null);
+  const [reviewOrigin, setReviewOrigin] = useState<ReportView | "statement" | null>(null);
   const [planFocus, setPlanFocus] = useState<PlanFocus | null>(null);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [workspaceVersion, setWorkspaceVersion] = useState(0);
@@ -123,6 +124,12 @@ export default function CashControlApp() {
   const showTransactions = (scope: TransactionScope, startDate = "", endDate = "") => {
     setFilters({ ...DEFAULT_TRANSACTION_FILTERS, scope, startDate, endDate });
     setReviewOrigin(activeArea === "reviews" ? reviewView : null);
+    navigate("activity");
+  };
+
+  const openStatementActivity: OpenStatementActivity = (selected, startDate, endDate, scope = "all") => {
+    setFilters({ ...DEFAULT_TRANSACTION_FILTERS, scope, startDate, endDate, account: `${selected.kind}:${selected.account.id}` });
+    setReviewOrigin("statement");
     navigate("activity");
   };
 
@@ -393,8 +400,8 @@ export default function CashControlApp() {
               onReviewTransaction={store.upsertTransaction}
               saveStatus={store.saveStatus}
               changeError={store.changeError}
-              reviewOrigin={reviewOrigin}
-              onReturnToReview={reviewOrigin ? () => navigate("reviews", reviewOrigin) : undefined}
+              reviewReturnLabel={reviewOrigin === "statement" ? "Back to statement check" : reviewOrigin ? `Back to ${reviewOrigin} review` : undefined}
+              onReturnToReview={reviewOrigin === "statement" ? () => navigate("accounts") : reviewOrigin ? () => navigate("reviews", reviewOrigin) : undefined}
               onEdit={(transaction) => {
                 if (editingTransaction && editingTransaction.id !== transaction.id &&
                     !window.confirm(`Discard the edit to “${editingTransaction.description}” and edit “${transaction.description}” instead?`)) return;
@@ -407,9 +414,10 @@ export default function CashControlApp() {
               onRecord={() => navigate("record")}
             />
           )}
-          {activeArea === "accounts" && (
+          <Activity key={`accounts-${workspaceVersion}`} mode={activeArea === "accounts" ? "visible" : "hidden"}>
             <AccountsPanel
               data={store.data}
+              onOpenStatementActivity={openStatementActivity}
               onSaveAsset={store.upsertAssetAccount}
               onSaveLiability={store.upsertLiabilityAccount}
               onDeleteAsset={store.deleteAssetAccount}
@@ -417,11 +425,12 @@ export default function CashControlApp() {
               onSaveMealPlan={store.upsertMealPlanAccount}
               onDeleteMealPlan={store.deleteMealPlanAccount}
             />
-          )}
+          </Activity>
           <Activity key={`reviews-${workspaceVersion}`} mode={activeArea === "reviews" ? "visible" : "hidden"}>
             <ReportsPanel data={store.data} view={reviewView}
               onViewChange={(view) => navigate("reviews", view)} onShowTransactions={showTransactions}
-              onOpenPlan={openPlan} onOpenAccounts={() => navigate("accounts")} />
+              onOpenPlan={openPlan} onOpenAccounts={() => navigate("accounts")}
+              onCompleteReview={store.completeReview} saveStatus={store.saveStatus} />
           </Activity>
           {activeArea === "settings" && (
             <div className="max-w-3xl space-y-5">

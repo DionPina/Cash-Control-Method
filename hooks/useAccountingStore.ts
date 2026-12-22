@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { STORAGE_KEY } from "@/lib/accounting/constants";
+import { isValidIsoDate, todayIso } from "@/lib/accounting/dates";
 import { createId } from "@/lib/accounting/id";
 import { encodeAccountingData, migrateAndValidate } from "@/lib/accounting/persistence";
+import { createReviewSnapshot, reviewPeriodBounds } from "@/lib/accounting/reviewSnapshots";
 import type {
   AccountingData,
   AssetAccount,
@@ -12,6 +14,7 @@ import type {
   MealPlanAccount,
   MonthlyPlan,
   Obligation,
+  ReviewSnapshot,
   SavingsGoal,
   StudentProfile,
   Transaction,
@@ -234,6 +237,21 @@ export function useAccountingStore() {
     }))
   ), [commit]);
 
+  const completeReview = useCallback((period: ReviewSnapshot["period"], date: string) => {
+    if (!isValidIsoDate(date) || reviewPeriodBounds(period, date).endDate >= todayIso()) return false;
+    const completedAt = new Date().toISOString();
+    return commit((current) => {
+      const snapshot = createReviewSnapshot(current, period, date, completedAt);
+      return {
+        ...current,
+        reviewSnapshots: [
+          ...(current.reviewSnapshots ?? []).filter((item) => item.period !== period || item.startDate !== snapshot.startDate),
+          snapshot,
+        ],
+      };
+    });
+  }, [commit]);
+
   const upsertObligation = useCallback((obligation: Obligation) => {
     return commit((current) => ({
       ...current,
@@ -302,6 +320,7 @@ export function useAccountingStore() {
     replaceAllData,
     clearAllData,
     saveMonthlyPlan,
+    completeReview,
     upsertObligation,
     deleteObligation,
     upsertGoal,

@@ -7,6 +7,7 @@ import {
 import { isValidIsoDate, todayIso } from "./dates.ts";
 import { isMoneyAmount, MAX_MONEY_CENTS, toCents } from "./format.ts";
 import { isBillMonth } from "./obligations.ts";
+import { reviewPeriodBounds } from "./reviewSnapshots.ts";
 import type { AccountingData, StudentProfile, Transaction } from "./types.ts";
 import {
   validateAssetAccount,
@@ -109,6 +110,7 @@ function validateDollarData(value: Record<string, unknown>): DataParseResult {
   const obligations = optionalArray(value.obligations, "required payments", errors);
   const monthlyPlans = optionalArray(value.monthlyPlans, "monthly plans", errors);
   const goals = optionalArray(value.goals, "goals", errors);
+  const snapshots = optionalArray(value.reviewSnapshots, "review snapshots", errors);
 
   assetAccounts.forEach((item, index) => {
     if (!isRecord(item) || !isText(item.id) || !isText(item.name) ||
@@ -170,6 +172,16 @@ function validateDollarData(value: Record<string, unknown>): DataParseResult {
   requireUniqueIds(obligations, "required payment", errors);
   requireUniqueIds(goals, "goal", errors);
   requireUniqueValues(monthlyPlans, "month", "monthly plan month", errors);
+  const snapshotKeys = new Set<string>();
+  snapshots.forEach((item, index) => {
+    if (!isReviewSnapshot(item)) {
+      errors.push(`Review snapshot ${index + 1} is invalid.`);
+      return;
+    }
+    const key = `${item.period}:${item.startDate}`;
+    if (snapshotKeys.has(key)) errors.push(`A review snapshot from ${item.startDate} is duplicated.`);
+    snapshotKeys.add(key);
+  });
 
   if (errors.length) return { ok: false, error: errors.slice(0, 3).join(" ") };
   const data = value as unknown as AccountingData;
@@ -216,6 +228,7 @@ function validateDollarData(value: Record<string, unknown>): DataParseResult {
           : account,
       ),
       monthlyPlans: data.monthlyPlans ?? [],
+      reviewSnapshots: data.reviewSnapshots ?? [],
       goals: (data.goals ?? []).map((goal) => goal.assetAccountId ? goal : {
         ...goal,
         assetAccountId: data.assetAccounts.find((account) => account.type === "savings")?.id ?? data.assetAccounts[0]?.id,
@@ -223,6 +236,20 @@ function validateDollarData(value: Record<string, unknown>): DataParseResult {
       mealPlanAccounts: data.mealPlanAccounts ?? [],
     },
   };
+}
+
+function isReviewSnapshot(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value) || (value.period !== "weekly" && value.period !== "monthly") ||
+      !isDate(value.startDate) || !isDate(value.endDate) || typeof value.completedAt !== "string") return false;
+  const completedAt = new Date(value.completedAt);
+  if (!Number.isFinite(completedAt.getTime()) || completedAt.toISOString() !== value.completedAt) return false;
+  const range = reviewPeriodBounds(value.period, value.startDate);
+  return range.startDate === value.startDate && range.endDate === value.endDate &&
+    ["incomeCents", "spendingCents", "endingCashCents", "endingDebtCents"].every((field) => Number.isSafeInteger(value[field])) &&
+    ["pendingCount", "uncategorizedCount"].every((field) => {
+      const count = value[field];
+      return typeof count === "number" && Number.isSafeInteger(count) && count >= 0;
+    });
 }
 
 function isTransaction(value: unknown, assetIds: Set<unknown>, liabilityIds: Set<unknown>, mealPlanIds: Set<unknown>): value is Transaction {

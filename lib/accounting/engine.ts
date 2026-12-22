@@ -66,6 +66,25 @@ export function transactionReferencesLiability(
   }
 }
 
+export function assetBalanceChangeCents(transaction: Transaction, accountId: string): number {
+  if (!transactionReferencesAsset(transaction, accountId)) return 0;
+  const amount = toCents(transaction.amount);
+  switch (transaction.type) {
+    case "income":
+    case "borrowing":
+      return amount;
+    case "transfer":
+      return transaction.sourceAssetAccountId === accountId ? -amount : amount;
+    default:
+      return -amount;
+  }
+}
+
+export function liabilityBalanceChangeCents(transaction: Transaction, accountId: string): number {
+  if (!transactionReferencesLiability(transaction, accountId)) return 0;
+  return transaction.type === "debt-payment" ? -toCents(transaction.principalAmount) : toCents(transaction.amount);
+}
+
 export function calculateAssetBalance(
   account: AssetAccount,
   transactions: Transaction[],
@@ -82,39 +101,7 @@ export function calculateAssetBalance(
       return balance;
     }
 
-    switch (transaction.type) {
-      case "income":
-        return transaction.destinationAssetAccountId === account.id
-          ? balance + toCents(transaction.amount)
-          : balance;
-      case "expense":
-        return transaction.paymentAccountType === "asset" &&
-          transaction.paymentAccountId === account.id
-          ? balance - toCents(transaction.amount)
-          : balance;
-      case "borrowing":
-        return transaction.destinationAssetAccountId === account.id
-          ? balance + toCents(transaction.amount)
-          : balance;
-      case "debt-payment":
-        return transaction.cashAccountId === account.id
-          ? balance - toCents(transaction.amount)
-          : balance;
-      case "transfer":
-        if (transaction.sourceAssetAccountId === account.id) {
-          return balance - toCents(transaction.amount);
-        }
-        if (transaction.destinationAssetAccountId === account.id) {
-          return balance + toCents(transaction.amount);
-        }
-        return balance;
-      case "meal-plan-funding":
-        return transaction.paymentAccountType === "asset" && transaction.paymentAccountId === account.id
-          ? balance - toCents(transaction.amount)
-          : balance;
-      case "meal-plan-use":
-        return balance;
-    }
+    return balance + assetBalanceChangeCents(transaction, account.id);
   }, toCents(account.openingBalance));
   return cents / 100;
 }
@@ -135,27 +122,7 @@ export function calculateLiabilityBalance(
       return balance;
     }
 
-    switch (transaction.type) {
-      case "expense":
-        return transaction.paymentAccountType === "liability" &&
-          transaction.paymentAccountId === account.id
-          ? balance + toCents(transaction.amount)
-          : balance;
-      case "borrowing":
-        return transaction.liabilityAccountId === account.id
-          ? balance + toCents(transaction.amount)
-          : balance;
-      case "debt-payment":
-        return transaction.liabilityAccountId === account.id
-          ? balance - toCents(transaction.principalAmount)
-          : balance;
-      case "meal-plan-funding":
-        return transaction.paymentAccountType === "liability" && transaction.paymentAccountId === account.id
-          ? balance + toCents(transaction.amount)
-          : balance;
-      default:
-        return balance;
-    }
+    return balance + liabilityBalanceChangeCents(transaction, account.id);
   }, toCents(account.openingBalance));
   return cents / 100;
 }

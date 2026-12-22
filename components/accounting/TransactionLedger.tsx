@@ -17,7 +17,6 @@ import {
 } from "@/lib/accounting/transactionSearch";
 import type { AccountingData, ExpenseCategory, Transaction } from "@/lib/accounting/types";
 
-import type { ReportView } from "./ReportsPanel";
 import { DangerButton, EmptyState, Field, SecondaryButton, SectionHeading, SelectInput, StatusPill, TextInput } from "./ui";
 
 const scopes: { value: TransactionScope; label: string }[] = [
@@ -38,7 +37,7 @@ type TransactionLedgerProps = {
   onReviewTransaction: (transaction: Transaction) => boolean;
   saveStatus: "saving" | "saved" | "unsaved";
   changeError: string | null;
-  reviewOrigin: ReportView | null;
+  reviewReturnLabel?: string;
   onReturnToReview?: () => void;
 };
 
@@ -47,7 +46,7 @@ type ReviewUndo = { id: string; kind: "posting" } |
 
 export default function TransactionLedger({
   data, filters, onFiltersChange, onEdit, onDelete, onRecord, editingId,
-  onReviewTransaction, saveStatus, changeError, reviewOrigin, onReturnToReview,
+  onReviewTransaction, saveStatus, changeError, reviewReturnLabel, onReturnToReview,
 }: TransactionLedgerProps) {
   const [reviewFeedback, setReviewFeedback] = useState<{ text: string; accepted: boolean; undo?: ReviewUndo } | null>(null);
   const undo = reviewFeedback?.undo;
@@ -132,7 +131,7 @@ export default function TransactionLedger({
         description={filters.scope === "pending" ? "Mark an entry posted after it clears. Use Edit if its date or amount changed."
           : filters.scope === "uncategorized" ? "Choose a category for each posted expense."
           : "Find an entry, check its details, or make a correction."}
-        action={onReturnToReview && <SecondaryButton type="button" className="min-h-11" onClick={onReturnToReview}>Back to {reviewOrigin} review</SecondaryButton>}
+        action={onReturnToReview && <SecondaryButton type="button" className="min-h-11" onClick={onReturnToReview}>{reviewReturnLabel}</SecondaryButton>}
       />
 
       <section aria-label="Search and filter transactions" className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
