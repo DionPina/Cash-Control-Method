@@ -59,14 +59,12 @@ test("starting over from recovery saves an empty snapshot", async ({ page }) => 
 
 test("an account holding a goal stays saved after an attempted deletion", async ({ page }) => {
   await openWithRecords(page, JSON.stringify(legacy));
-  await page.getByText("Settings & data", { exact: true }).click();
-  await page.getByRole("button", { name: "Accounts and meal plans" }).click();
+  await page.getByRole("link", { name: "Accounts", exact: true }).click();
   const account = page.getByRole("article").filter({ hasText: "Laptop Savings" });
   await account.getByRole("button", { name: "Delete" }).click();
   await expect(page.getByRole("status")).toContainText("a savings goal uses it");
   await page.reload();
-  await page.getByText("Settings & data", { exact: true }).click();
-  await page.getByRole("button", { name: "Accounts and meal plans" }).click();
+  await page.getByRole("link", { name: "Accounts", exact: true }).click();
   await expect(account).toBeVisible();
 });
 
@@ -75,7 +73,7 @@ test("confirm a plan, match a partial payment and verify the guardrail after rel
   await openWithRecords(page, JSON.stringify(legacy));
   await expect(page.getByText("Safe to spend: Not yet calculated", { exact: true })).toBeVisible();
   await page.getByRole("navigation", { name: "Cash Control application" })
-    .getByRole("button", { name: "Plan", exact: true }).click();
+    .getByRole("link", { name: "Plan", exact: true }).click();
   const cushion = page.getByRole("textbox", { name: /^Cash cushion/ });
   await cushion.fill("40.001");
   await expect(cushion).toHaveValue("40.001");
@@ -89,7 +87,7 @@ test("confirm a plan, match a partial payment and verify the guardrail after rel
   await page.getByRole("checkbox", { name: /I reviewed this month’s essential spending/ }).check();
   await page.getByRole("button", { name: "Save my plan" }).click();
   await expect(page.getByRole("heading", { name: "Safe to spend through Feb 22, 2026" })).toBeVisible();
-  await page.getByRole("button", { name: "+ Record", exact: true }).click();
+  await page.getByRole("link", { name: "Record", exact: true }).click();
   await page.getByRole("textbox", { name: "Description", exact: true }).fill("Partial phone payment");
   await page.getByRole("textbox", { name: "Amount", exact: true }).fill("30.50");
   await page.getByRole("combobox", { name: "Payment account" }).selectOption("asset:checking");
@@ -100,9 +98,12 @@ test("confirm a plan, match a partial payment and verify the guardrail after rel
   await expect.poll(async () => (await stored()).transactions[0]?.amount).toBe(3050);
   expect((await stored()).monthlyPlans[0].safetyBuffer).toBe(4025);
   await page.reload();
-  await expect(page.getByText("Safe to spend through Feb 22, 2026", { exact: true })).toBeVisible();
-  await expect(page.getByText("$879.75", { exact: true })).toBeVisible();
-  await expect(page.getByText("$49.50", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: "Record", exact: true })).toHaveAttribute("aria-current", "page");
+  await page.getByRole("link", { name: "Today", exact: true }).click();
+  const dashboard = page.getByRole("region", { name: "Today view" });
+  await expect(dashboard.getByText("Safe to spend through Feb 22, 2026", { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(dashboard.getByText("$879.75", { exact: true }).filter({ visible: true })).toBeVisible();
+  await expect(dashboard.getByText("$49.50", { exact: true }).filter({ visible: true }).first()).toBeVisible();
 });
 
 test("a stale tab cannot overwrite a new revision", async ({ page, context }) => {
@@ -111,7 +112,7 @@ test("a stale tab cannot overwrite a new revision", async ({ page, context }) =>
   const stale = await context.newPage();
   await stale.clock.setFixedTime(new Date(2026, 1, 10, 12));
   await stale.goto("/");
-  for (const tab of [page, stale]) await tab.getByRole("button", { name: "Plan What money must cover" }).click();
+  for (const tab of [page, stale]) await tab.getByRole("link", { name: "Plan", exact: true }).click();
   await page.getByRole("textbox", { name: /^Cash cushion/ }).fill("100");
   await page.getByRole("button", { name: "Save my plan" }).click();
   await expect(stale.getByRole("alert").filter({ hasText: "Another tab changed the saved records" })).toBeVisible();
@@ -120,7 +121,7 @@ test("a stale tab cannot overwrite a new revision", async ({ page, context }) =>
   await expect(stale.getByText("Plan changes are only in this tab.")).toBeVisible();
   await expect(stale.getByText("Plan saved.", { exact: true })).toHaveCount(0);
   await stale.getByRole("button", { name: "Reload saved records" }).click();
-  await stale.getByRole("button", { name: "Plan What money must cover" }).click();
+  await stale.getByRole("link", { name: "Plan", exact: true }).click();
   await expect(stale.getByRole("textbox", { name: /^Cash cushion/ })).toHaveValue("100");
 });
 
@@ -176,8 +177,7 @@ test("a rejected purchase deletion preserves the ledger on reload", async ({ pag
     transactions: [purchase, payoff],
   }));
   const openLedger = async () => {
-    await page.getByText("Settings & data", { exact: true }).click();
-    await page.getByRole("button", { name: "Full transaction ledger" }).click();
+    await page.getByRole("link", { name: "Activity", exact: true }).click();
   };
   await openLedger();
   const purchaseRow = page.getByRole("row").filter({ hasText: "Course materials" });
@@ -206,13 +206,12 @@ test("a migrated bill can start in an earlier month for reconciliation", async (
     ...legacy, obligations: [bill], transactions: [priorPayment],
     assetAccounts: [{ ...legacy.assetAccounts[0], openingBalanceDate: "2026-01-01" }, legacy.assetAccounts[1]],
   }));
-  await page.getByRole("button", { name: "Plan What money must cover" }).click();
+  await page.getByRole("link", { name: "Plan", exact: true }).click();
   await page.getByRole("button", { name: "Edit start month" }).click();
   await page.getByLabel(/First month to track/).fill("2026-01");
   await page.getByRole("button", { name: "Save start month" }).click();
   await expect(page.getByText(/Starts 2026-01/)).toBeVisible();
-  await page.getByText("Settings & data", { exact: true }).click();
-  await page.getByRole("button", { name: "Full transaction ledger" }).click();
+  await page.getByRole("link", { name: "Activity", exact: true }).click();
   await page.getByRole("row").filter({ hasText: "January phone payment" }).getByRole("button", { name: "Edit" }).click();
   await page.getByRole("combobox", { name: /^Match to a bill/ }).selectOption("phone");
   await expect(page.getByLabel(/Billing month/)).toHaveValue("2026-01");
@@ -230,7 +229,7 @@ test("storage write failures never display Plan saved", async ({ page }) => {
       return original.call(this, name, value);
     };
   }, storageKey);
-  await page.getByRole("button", { name: "Plan What money must cover" }).click();
+  await page.getByRole("link", { name: "Plan", exact: true }).click();
   await page.getByRole("textbox", { name: /^Cash cushion/ }).fill("100");
   await page.getByRole("button", { name: "Save my plan" }).click();
   await expect(page.getByText("Plan changes are only in this tab.")).toBeVisible();

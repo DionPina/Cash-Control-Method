@@ -143,7 +143,7 @@ export default function PlanPanel({
         Remaining uses total {formatCurrency(remainingUses)}. Required payments and goal contributions only add to this amount when your category or savings plan does not already cover them.
       </p>
 
-      <SectionCard className="!bg-[#020b24] text-white">
+      <SectionCard tone="navy">
         <p className="text-[0.7rem] font-semibold uppercase tracking-[0.2em] text-sky-300">Near-term guardrail</p>
         <h3 className="mt-1 text-xl font-semibold text-white md:text-2xl">{safe.isCalculated ? `Safe to spend through ${formatDate(safe.horizonDate)}` : "Safe to spend: Not yet calculated"}</h3>
         <p className="mt-1 text-sm text-slate-300">{safe.isCalculated

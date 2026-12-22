@@ -12,7 +12,7 @@ export default function HomePage() {
 
       <section
         id="method"
-        className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-10 sm:px-6 lg:px-8"
+        className="mx-auto max-w-7xl scroll-mt-24 px-4 py-10 sm:px-6 lg:px-8"
       >
         <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm md:p-10">
           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
@@ -43,7 +43,7 @@ export default function HomePage() {
 
       <section
         id="about"
-        className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-16 sm:px-6 lg:px-8"
+        className="mx-auto max-w-7xl scroll-mt-24 px-4 pb-12 sm:px-6 lg:px-8"
       >
         <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm md:p-10">
           <h2 className="text-2xl font-semibold tracking-tight text-slate-950 md:text-3xl">

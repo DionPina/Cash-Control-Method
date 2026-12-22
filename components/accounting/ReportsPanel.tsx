@@ -3,20 +3,28 @@
 import { useMemo, useState } from "react";
 
 import { EXPENSE_CATEGORIES, TRANSACTION_TYPE_LABELS, getLabel } from "@/lib/accounting/constants";
-import { addDays, formatDate, formatMonth, shiftMonth, startOfWeek, todayIso } from "@/lib/accounting/dates";
+import { addDays, formatDate, formatMonth, isValidIsoDate, shiftMonth, startOfWeek, todayIso } from "@/lib/accounting/dates";
 import { accountNameForTransaction } from "@/lib/accounting/engine";
 import { formatCurrency, formatSignedCurrency } from "@/lib/accounting/format";
+import { isBillMonth } from "@/lib/accounting/obligations";
 import { budgetAmountForWeek, budgetVariances, planForMonth } from "@/lib/accounting/planning";
 import { generateMonthlyReport, generatePeriodReport, generateWeeklyReport, groupIncomeAndFunding } from "@/lib/accounting/reports";
+import type { TransactionScope } from "@/lib/accounting/transactionSearch";
 import type { AccountingData, ExpenseBreakdownItem, PeriodReport } from "@/lib/accounting/types";
 
 import { EmptyState, SecondaryButton, SectionCard, SectionHeading, TextInput } from "./ui";
 
-type ReportView = "daily" | "weekly" | "monthly";
+export type ReportView = "daily" | "weekly" | "monthly";
 
-export default function ReportsPanel({ data }: { data: AccountingData }) {
+type ShowTransactions = (scope: TransactionScope, startDate: string, endDate: string) => void;
+
+export default function ReportsPanel({ data, view, onViewChange, onShowTransactions }: {
+  data: AccountingData;
+  view: ReportView;
+  onViewChange: (view: ReportView) => void;
+  onShowTransactions: ShowTransactions;
+}) {
   const today = todayIso();
-  const [view, setView] = useState<ReportView>("daily");
   const [dayDate, setDayDate] = useState(today);
   const [weekDate, setWeekDate] = useState(today);
   const [monthDate, setMonthDate] = useState(today.slice(0, 7));
@@ -27,15 +35,25 @@ export default function ReportsPanel({ data }: { data: AccountingData }) {
   return (
     <div className="space-y-6">
       <SectionHeading eyebrow="Review" title="Use the right view for the decision" description="Daily and weekly check-ins focus on fast-moving spending. Monthly reviews explain the complete accounting story." />
-      <div className="inline-flex rounded-full border border-slate-200 bg-white p-1" role="tablist" aria-label="Review period">
-        {(["daily", "weekly", "monthly"] as ReportView[]).map((option) => <button key={option} type="button" role="tab" aria-selected={view === option} onClick={() => setView(option)} className={`rounded-full px-4 py-2 text-sm font-semibold transition ${view === option ? "bg-[#020b24] text-white" : "text-slate-600 hover:text-[#020b24]"}`}>{option === "daily" ? "Daily" : option === "weekly" ? "Weekly" : "Monthly"}</button>)}
+      <div className="inline-flex rounded-full border border-slate-200 bg-white p-1" role="group" aria-label="Review period">
+        {(["daily", "weekly", "monthly"] as ReportView[]).map((option) => <button key={option} type="button" aria-pressed={view === option} onClick={() => onViewChange(option)} className={`min-h-11 rounded-full px-4 py-2 text-sm font-semibold transition ${view === option ? "bg-[#020b24] text-white" : "text-slate-600 hover:text-[#020b24]"}`}>{option === "daily" ? "Daily" : option === "weekly" ? "Weekly" : "Monthly"}</button>)}
       </div>
-      {view === "daily" ? <DailyReview data={data} report={daily} date={dayDate} onDate={setDayDate} /> : view === "weekly" ? <WeeklyReview data={data} report={weekly} weekDate={weekDate} onDate={setWeekDate} /> : <MonthlyReview data={data} report={monthly} month={monthDate} onMonth={setMonthDate} />}
+      {view === "daily"
+        ? <DailyReview data={data} report={daily} date={dayDate} onDate={(value) => {
+          if (isValidIsoDate(value)) setDayDate(value);
+        }} onShowTransactions={onShowTransactions} />
+        : view === "weekly"
+          ? <WeeklyReview data={data} report={weekly} weekDate={weekDate} onDate={(value) => {
+            if (isValidIsoDate(value)) setWeekDate(value);
+          }} onShowTransactions={onShowTransactions} />
+          : <MonthlyReview data={data} report={monthly} month={monthDate} onMonth={(value) => {
+            if (isBillMonth(value)) setMonthDate(value);
+          }} />}
     </div>
   );
 }
 
-function DailyReview({ data, report, date, onDate }: { data: AccountingData; report: PeriodReport; date: string; onDate: (value: string) => void }) {
+function DailyReview({ data, report, date, onDate, onShowTransactions }: { data: AccountingData; report: PeriodReport; date: string; onDate: (value: string) => void; onShowTransactions: ShowTransactions }) {
   const pending = data.transactions.filter((item) => item.status === "pending" && item.date === date);
   const plan = planForMonth(data, date.slice(0, 7));
   const week = generateWeeklyReport(data, date);
@@ -51,12 +69,13 @@ function DailyReview({ data, report, date, onDate }: { data: AccountingData; rep
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><Metric label="Spent today" value={report.totalExpensesIncurred} /><Metric label="Cash used today" value={report.cashExpensesPaid + report.debtPayments + report.mealPlanFundingCash} /><Metric label="External cash received" value={report.incomeFunding + report.borrowedFunds} /><Metric label="Pending today" value={pending.length} count /></div>
     <div className="grid gap-6 lg:grid-cols-2"><SectionCard><SectionHeading eyebrow="Weekly pace" title="Food spending that moves quickly" /><div className="mt-5 space-y-3"><PaceRow label="Groceries" actual={groceries} planned={groceryPlan} /><PaceRow label="Dining out" actual={dining} planned={diningPlan} /></div></SectionCard><SectionCard><SectionHeading eyebrow="Today’s detail" title="What needs attention" />{report.transactions.length === 0 && pending.length === 0 ? <div className="mt-5"><EmptyState title="Nothing to review" description="Today’s posted and pending activity will appear here." /></div> : <ul className="mt-5 space-y-2"><li className="rounded-xl bg-white px-4 py-3 text-sm text-slate-700">{report.transactions.length} posted entr{report.transactions.length === 1 ? "y" : "ies"}</li><li className="rounded-xl bg-white px-4 py-3 text-sm text-slate-700">{pending.length} pending item{pending.length === 1 ? "" : "s"}</li><li className="rounded-xl bg-white px-4 py-3 text-sm text-slate-700">{report.uncategorizedCount} needing a category</li></ul>}</SectionCard></div>
     <ActivityDetails data={data} report={report} />
+    <ReviewLinks report={report} pending={pending.length} onShowTransactions={onShowTransactions} />
   </div>;
 }
 
 function PaceRow({ label, actual, planned }: { label: string; actual: number; planned: number }) { const remaining = planned - actual; return <div className="rounded-xl bg-white px-4 py-3"><div className="flex items-center justify-between gap-4"><span className="text-sm text-slate-600">{label}</span><span className="font-semibold text-[#020b24]">{formatCurrency(actual)}{planned > 0 ? ` of ${formatCurrency(planned)}` : ""}</span></div><p className={`mt-1 text-xs ${remaining < 0 ? "text-amber-800" : "text-slate-500"}`}>{planned > 0 ? remaining >= 0 ? `${formatCurrency(remaining)} remaining this week` : `${formatCurrency(Math.abs(remaining))} over this week` : "No weekly amount planned"}</p></div>; }
 
-function WeeklyReview({ data, report, weekDate, onDate }: { data: AccountingData; report: PeriodReport; weekDate: string; onDate: (value: string) => void }) {
+function WeeklyReview({ data, report, weekDate, onDate, onShowTransactions }: { data: AccountingData; report: PeriodReport; weekDate: string; onDate: (value: string) => void; onShowTransactions: ShowTransactions }) {
   const start = startOfWeek(weekDate);
   const pending = data.transactions.filter((item) => item.status === "pending" && item.date >= report.startDate && item.date <= report.endDate).length;
   const daily = Array.from({ length: 7 }, (_, index) => {
@@ -78,11 +97,26 @@ function WeeklyReview({ data, report, weekDate, onDate }: { data: AccountingData
     <FinancialPositionChange report={report} periodLabel="week" />
     <div className="grid gap-6 lg:grid-cols-2">
       <SectionCard><SectionHeading eyebrow="Where it went" title="Spending by category" /> <CategoryBars breakdown={report.expenseBreakdown.slice(0, 5)} /></SectionCard>
-      <SectionCard><SectionHeading eyebrow="Daily view" title="When spending happened" /><div className="mt-6 flex h-48 items-end gap-2">{daily.map((item) => <div key={item.date} className="flex flex-1 flex-col items-center justify-end gap-2"><span className="text-[0.65rem] font-medium text-slate-500">{item.amount > 0 ? formatCurrency(item.amount).replace(".00", "") : ""}</span><div className="w-full rounded-t-lg bg-sky-500" style={{ height: `${Math.max(item.amount > 0 ? 8 : 2, (item.amount / maxDaily) * 120)}px` }} /><span className="text-xs text-slate-500">{new Date(`${item.date}T12:00:00`).toLocaleDateString("en-US", { weekday: "short" })}</span></div>)}</div></SectionCard>
+      <SectionCard><SectionHeading eyebrow="Daily view" title="When spending happened" /><div className="mt-6 flex min-h-48 items-end gap-1 sm:gap-2">{daily.map((item) => <div key={item.date} className="flex min-w-0 flex-1 flex-col items-center justify-end gap-2"><span className="max-w-full wrap-anywhere text-center text-[0.65rem] font-medium text-slate-600">{item.amount > 0 ? formatCurrency(item.amount).replace(/\.00$/, "") : ""}</span><div className="w-full rounded-t-lg bg-sky-500" style={{ height: `${Math.max(item.amount > 0 ? 8 : 2, (item.amount / maxDaily) * 120)}px` }} /><span className="text-xs text-slate-600">{new Date(`${item.date}T12:00:00`).toLocaleDateString("en-US", { weekday: "short" })}</span></div>)}</div></SectionCard>
     </div>
     <SectionCard><SectionHeading eyebrow="Before you finish" title="Check that everything looks right" /><div className="mt-5 grid gap-3 sm:grid-cols-3"><ReviewItem label="Pending this week" value={pending} /><ReviewItem label="Needs a category" value={report.uncategorizedCount} /><ReviewItem label="Posted entries" value={report.transactions.length} /></div><div className="mt-5 rounded-2xl bg-sky-50 p-4 text-sm text-slate-700">{report.uncategorizedCount + pending > 0 ? "Review these items before relying on the final weekly totals." : "Everything recorded for this week is categorized and posted."}</div></SectionCard>
+    <ReviewLinks report={report} pending={pending} onShowTransactions={onShowTransactions} />
     <ActivityDetails data={data} report={report} />
   </div>;
+}
+
+function ReviewLinks({ report, pending, onShowTransactions }: {
+  report: PeriodReport;
+  pending: number;
+  onShowTransactions: ShowTransactions;
+}) {
+  if (!pending && !report.uncategorizedCount) return null;
+  return (
+    <div className="flex flex-wrap gap-2">
+      {pending > 0 && <SecondaryButton type="button" onClick={() => onShowTransactions("pending", report.startDate, report.endDate)}>Review pending ({pending})</SecondaryButton>}
+      {report.uncategorizedCount > 0 && <SecondaryButton type="button" onClick={() => onShowTransactions("uncategorized", report.startDate, report.endDate)}>Review uncategorized ({report.uncategorizedCount})</SecondaryButton>}
+    </div>
+  );
 }
 
 function MonthlyReview({ data, report, month, onMonth }: { data: AccountingData; report: PeriodReport; month: string; onMonth: (value: string) => void }) {
@@ -105,7 +139,7 @@ function MonthlyReview({ data, report, month, onMonth }: { data: AccountingData;
       <SectionCard><SectionHeading eyebrow="Money received" title="Where it came from" description="Borrowed money is shown separately from income." /><dl className="mt-5 space-y-2"><MoneyRow label="Work and earned income" value={groups.earnedIncome} /><MoneyRow label="Scholarships and grants" value={groups.scholarshipsGrants} /><MoneyRow label="Family support and gifts" value={groups.familyGifts} /><MoneyRow label="Refunds and other" value={groups.refundsOther} /><MoneyRow label="Borrowed money" value={groups.borrowedFunding} /></dl></SectionCard>
     </div>
 
-    <SectionCard><SectionHeading eyebrow="Plan versus actual" title="How your plan compared with real life" description="The difference helps you adjust the next plan; it is not a score." />{variances.length === 0 ? <div className="mt-5"><EmptyState title="No plan to compare" description="Create a monthly plan to see category-by-category differences here." /></div> : <div className="mt-5 overflow-x-auto"><table className="w-full min-w-[600px] text-left text-sm"><thead className="border-b border-[#decfb0] text-xs uppercase tracking-wide text-slate-500"><tr><th className="pb-3">Category</th><th className="pb-3 text-right">Planned</th><th className="pb-3 text-right">Actual</th><th className="pb-3 text-right">Difference</th></tr></thead><tbody>{variances.map((item) => <tr key={item.category} className="border-b border-[#eadfc9] last:border-0"><td className="py-3 font-medium text-[#020b24]">{getLabel(EXPENSE_CATEGORIES, item.category)}</td><td className="py-3 text-right">{formatCurrency(item.planned)}</td><td className="py-3 text-right">{formatCurrency(item.actual)}</td><td className={`py-3 text-right font-semibold ${item.remaining < 0 ? "text-amber-800" : "text-slate-700"}`}>{item.remaining >= 0 ? `${formatCurrency(item.remaining)} remaining` : `${formatCurrency(Math.abs(item.remaining))} more`}</td></tr>)}</tbody></table></div>}</SectionCard>
+    <PlanComparison variances={variances} />
 
     <div className="grid gap-6 lg:grid-cols-2">
       <SectionCard><SectionHeading eyebrow="Debt" title="How money owed changed" /><dl className="mt-5 space-y-2"><MoneyRow label="Starting debt" value={report.beginningPosition.totalLiabilities} /><MoneyRow label="New borrowing" value={report.liabilityBorrowing} /><MoneyRow label="New credit purchases" value={report.liabilityPurchases} /><MoneyRow label="Meal plan charged to debt" value={report.liabilityMealPlanFunding} /><MoneyRow label="Principal paid" value={report.debtPrincipalPaid} /><MoneyRow label="Cost of borrowing (interest)" value={report.interestExpensePaid} /><MoneyRow label="Ending debt" value={report.endingPosition.totalLiabilities} /></dl></SectionCard>
@@ -115,7 +149,63 @@ function MonthlyReview({ data, report, month, onMonth }: { data: AccountingData;
   </div>;
 }
 
-function PeriodNavigator({ title, input, onPrevious, onNext }: { title: string; input: React.ReactNode; onPrevious: () => void; onNext: () => void }) { return <SectionCard className="!p-4"><div className="flex flex-col items-center justify-between gap-3 sm:flex-row"><SecondaryButton type="button" onClick={onPrevious}>← Previous</SecondaryButton><div className="text-center"><p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#8c7853]">Selected period</p><p className="mt-1 font-semibold text-[#020b24]">{title}</p></div><SecondaryButton type="button" onClick={onNext}>Next →</SecondaryButton></div><div className="mx-auto mt-3 max-w-xs">{input}</div></SectionCard>; }
+function PlanComparison({ variances }: { variances: ReturnType<typeof budgetVariances> }) {
+  return (
+    <SectionCard>
+      <SectionHeading eyebrow="Plan versus actual" title="How your plan compared with real life" />
+      {variances.length === 0 ? <div className="mt-5">
+        <EmptyState title="No plan to compare" description="Create a monthly plan to see category-by-category differences here." />
+      </div> : <>
+        <ul aria-label="Plan versus actual" className="mt-4 divide-y divide-[#eadfc9] md:hidden">
+          {variances.map((item) => (
+            <li key={item.category} className="py-3">
+              <h4 className="font-semibold text-[#020b24]">{getLabel(EXPENSE_CATEGORIES, item.category)}</h4>
+              <dl className="mt-2 grid grid-cols-2 gap-2 text-sm tabular-nums">
+                <div><dt className="text-xs text-slate-600">Planned</dt><dd className="wrap-anywhere">{formatCurrency(item.planned)}</dd></div>
+                <div><dt className="text-xs text-slate-600">Actual</dt><dd className="wrap-anywhere">{formatCurrency(item.actual)}</dd></div>
+                <div className="col-span-2"><dt className="sr-only">Difference</dt><dd><PlanDifference amount={item.remaining} /></dd></div>
+              </dl>
+            </li>
+          ))}
+        </ul>
+        <table aria-label="Plan versus actual" className="mt-5 hidden w-full text-left text-sm tabular-nums md:table">
+          <thead className="border-b border-[#decfb0] text-xs uppercase tracking-wide text-slate-600">
+            <tr><th scope="col" className="pb-3">Category</th><th scope="col" className="pb-3 text-right">Planned</th><th scope="col" className="pb-3 text-right">Actual</th><th scope="col" className="pb-3 text-right">Difference</th></tr>
+          </thead>
+          <tbody>
+            {variances.map((item) => (
+              <tr key={item.category} className="border-b border-[#eadfc9] last:border-0">
+                <th scope="row" className="py-3 font-medium text-[#020b24]">{getLabel(EXPENSE_CATEGORIES, item.category)}</th>
+                <td className="py-3 text-right">{formatCurrency(item.planned)}</td>
+                <td className="py-3 text-right">{formatCurrency(item.actual)}</td>
+                <td className="py-3 text-right"><PlanDifference amount={item.remaining} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </>}
+    </SectionCard>
+  );
+}
+
+function PlanDifference({ amount }: { amount: number }) {
+  return <span className={`font-semibold ${amount < 0 ? "text-amber-800" : "text-slate-700"}`}>
+    {formatCurrency(Math.abs(amount))} {amount < 0 ? "over budget" : "remaining"}
+  </span>;
+}
+
+function PeriodNavigator({ title, input, onPrevious, onNext }: { title: string; input: React.ReactNode; onPrevious: () => void; onNext: () => void }) {
+  return (
+    <SectionCard className="!p-4">
+      <div className="grid grid-cols-2 items-center gap-3 sm:grid-cols-[auto_1fr_auto]">
+        <p className="col-span-full text-center font-semibold text-[#020b24] sm:col-span-1 sm:col-start-2 sm:row-start-1">{title}</p>
+        <SecondaryButton type="button" className="min-h-11 sm:col-start-1 sm:row-start-1" onClick={onPrevious}>← Previous</SecondaryButton>
+        <SecondaryButton type="button" className="min-h-11 sm:col-start-3 sm:row-start-1" onClick={onNext}>Next →</SecondaryButton>
+        <div className="col-span-full mx-auto w-full max-w-xs">{input}</div>
+      </div>
+    </SectionCard>
+  );
+}
 function Metric({ label, value, count = false }: { label: string; value: number; count?: boolean }) { return <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"><p className="text-sm text-slate-500">{label}</p><p className="mt-1 text-2xl font-semibold text-[#020b24]">{count ? value : formatCurrency(value)}</p></div>; }
 function ReviewItem({ label, value }: { label: string; value: number }) { return <div className="rounded-2xl bg-white p-4"><p className="text-sm text-slate-500">{label}</p><p className="mt-1 text-xl font-semibold text-[#020b24]">{value}</p></div>; }
 function FlowStep({ label, value, plus = false, minus = false }: { label: string; value: number; plus?: boolean; minus?: boolean }) { return <div className="rounded-2xl bg-white p-4"><p className="text-xs text-slate-500">{plus ? "+ " : minus ? "− " : ""}{label}</p><p className="mt-1 font-semibold text-[#020b24]">{formatCurrency(value)}</p></div>; }
@@ -137,5 +227,28 @@ function CategoryBars({ breakdown }: { breakdown: ExpenseBreakdownItem[] }) {
 }
 
 function ActivityDetails({ data, report }: { data: AccountingData; report: PeriodReport }) {
-  return <details className="rounded-3xl border border-[#decfb0] bg-[#fdfaf4] p-5 shadow-sm md:p-7"><summary className="cursor-pointer font-semibold text-[#020b24]">See the {report.transactions.length} posted transaction{report.transactions.length === 1 ? "" : "s"} behind this review</summary>{report.transactions.length === 0 ? <p className="mt-4 text-sm text-slate-600">No posted activity in this period.</p> : <div className="mt-5 overflow-x-auto"><table className="w-full min-w-[700px] text-left text-sm"><thead className="border-b border-[#decfb0] text-xs uppercase tracking-wide text-slate-500"><tr><th className="pb-3">Date</th><th className="pb-3">Description</th><th className="pb-3">Type</th><th className="pb-3">Account</th><th className="pb-3 text-right">Amount</th></tr></thead><tbody>{report.transactions.map((transaction) => <tr key={transaction.id} className="border-b border-[#eadfc9] last:border-0"><td className="py-3">{formatDate(transaction.date)}</td><td className="py-3 font-medium">{transaction.description}</td><td className="py-3 text-slate-600">{TRANSACTION_TYPE_LABELS[transaction.type]}</td><td className="py-3 text-slate-600">{accountNameForTransaction(transaction, data)}</td><td className="py-3 text-right font-semibold">{formatCurrency(transaction.amount)}</td></tr>)}</tbody></table></div>}<p className="mt-4 text-xs text-slate-500">Net cash change: {formatSignedCurrency(report.netCashChange)}. Pending activity is not included.</p></details>;
+  const count = report.transactions.length;
+  return (
+    <details className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6">
+      <summary className="min-h-11 cursor-pointer py-2 font-semibold text-[#020b24]">
+        {count} posted transaction{count === 1 ? "" : "s"} in this review
+      </summary>
+      {count === 0 ? <p className="mt-2 text-sm text-slate-600">No posted activity in this period.</p> : (
+        <ul className="mt-2 divide-y divide-slate-200">
+          {report.transactions.map((transaction) => (
+            <li key={transaction.id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 py-3 text-sm sm:grid-cols-[8rem_minmax(0,2fr)_minmax(0,1fr)_auto]">
+              <span className="col-span-2 text-xs text-slate-600 sm:col-span-1 sm:text-sm">{formatDate(transaction.date)}</span>
+              <div className="min-w-0">
+                <p className="wrap-anywhere font-semibold text-slate-950">{transaction.description}</p>
+                <p className="text-xs text-slate-600">{TRANSACTION_TYPE_LABELS[transaction.type]}</p>
+              </div>
+              <p className="wrap-anywhere text-xs text-slate-600 max-sm:col-start-1 max-sm:row-start-3 sm:text-sm">{accountNameForTransaction(transaction, data)}</p>
+              <p className="text-right font-semibold tabular-nums text-slate-950 max-sm:col-start-2 max-sm:row-start-2">{formatCurrency(transaction.amount)}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="mt-4 text-xs text-slate-600">Net cash change: {formatSignedCurrency(report.netCashChange)}. Pending activity is not included.</p>
+    </details>
+  );
 }

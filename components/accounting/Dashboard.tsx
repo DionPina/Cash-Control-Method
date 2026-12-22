@@ -7,6 +7,7 @@ import { currentFinancialPosition, sortTransactionsNewestFirst } from "@/lib/acc
 import { formatCurrency } from "@/lib/accounting/format";
 import { budgetVariances, calculatePlanProgress, calculateSafeToSpend, planForMonth } from "@/lib/accounting/planning";
 import { generateMonthlyReport, generateWeeklyReport } from "@/lib/accounting/reports";
+import type { TransactionScope } from "@/lib/accounting/transactionSearch";
 import type { AccountingData, ExpenseCategory } from "@/lib/accounting/types";
 
 import { EmptyState, PrimaryButton, SectionCard, SectionHeading, SecondaryButton, StatusPill } from "./ui";
@@ -14,9 +15,11 @@ import { EmptyState, PrimaryButton, SectionCard, SectionHeading, SecondaryButton
 type DashboardProps = {
   data: AccountingData;
   onNavigate: (area: "record" | "accounts" | "activity" | "plan" | "reviews") => void;
+  onShowTransactions: (scope: TransactionScope) => void;
+  onWeeklyReview: () => void;
 };
 
-export default function Dashboard({ data, onNavigate }: DashboardProps) {
+export default function Dashboard({ data, onNavigate, onShowTransactions, onWeeklyReview }: DashboardProps) {
   const today = todayIso();
   const month = today.slice(0, 7);
   const position = currentFinancialPosition(data, today);
@@ -39,10 +42,10 @@ export default function Dashboard({ data, onNavigate }: DashboardProps) {
 
   return (
     <div className="space-y-6">
-      <SectionHeading eyebrow="Today" title={`Here’s what matters now${name}`} description="A short view of today, this week, and the money that must last until your next income." action={<PrimaryButton type="button" onClick={() => onNavigate("record")}>Record what happened</PrimaryButton>} />
+      <SectionHeading eyebrow="Today" title={`Here’s what matters now${name}`} />
 
       <section className="overflow-hidden rounded-[2rem] bg-[#020b24] p-6 text-white shadow-sm sm:p-8">
-        <div className="grid gap-8 lg:grid-cols-[1.2fr_0.8fr] lg:items-end">
+        <div className="grid gap-5 lg:grid-cols-[1.2fr_0.8fr] lg:items-start">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.2em] text-sky-300">{safe.isCalculated ? `Safe to spend through ${formatDate(safe.horizonDate)}` : "Cash available today"}</p>
             {safe.isCalculated ? (
@@ -50,23 +53,34 @@ export default function Dashboard({ data, onNavigate }: DashboardProps) {
             ) : (
               <div className="mt-3"><p className="text-4xl font-semibold tracking-tight text-white sm:text-5xl">{formatCurrency(safe.cashNow)}</p><p className="mt-2 text-lg font-semibold text-amber-300">Safe to spend: Not yet calculated</p></div>
             )}
-            <p className="mt-3 max-w-xl text-sm leading-6 text-slate-300">{safe.isCalculated ? <>This guardrail starts with cash today and removes protected balances, goal reserves held elsewhere, card-payment reserves, existing-debt payments, obligations, planned needs, pending cash activity, unfinished savings, and your cushion. {safe.usesNextIncomeDate ? "It covers recorded needs through the next income date without adding the expected income." : "Add a future income date to use a before-payday horizon."}</> : safe.incompleteReason}</p>
-            <button type="button" onClick={() => onNavigate("plan")} className="mt-4 text-sm font-semibold text-sky-300 underline decoration-sky-500 underline-offset-4">{safe.isCalculated ? "See how this was calculated" : "Build the plan to calculate it"}</button>
+            <p className="mt-3 max-w-xl text-sm leading-6 text-slate-300">{safe.isCalculated ? (safe.usesNextIncomeDate
+              ? "Based on the cash you have and the bills and spending you’ve recorded through payday."
+              : "Uses month-end because there’s no future income date in your plan.") : safe.incompleteReason}</p>
+            <button type="button" onClick={() => onNavigate("plan")} className="mt-2 min-h-11 text-sm font-semibold text-sky-300 underline decoration-sky-500 underline-offset-4">{safe.isCalculated ? "Open the plan" : "Review my plan"}</button>
           </div>
-          <dl className="grid grid-cols-2 gap-3">
-            <DarkMetric label="Cash today" value={safe.cashNow} />
-            <DarkMetric label="Protected + goals" value={safe.protectedCash} />
-            <DarkMetric label="Card reserve" value={safe.cardPaymentReserve} />
-            <DarkMetric label="Bills + planned needs" value={safe.upcomingRequiredPayments + safe.plannedNeedsRemaining} />
-            <DarkMetric label="Pending cash out" value={safe.pendingCashOutflows} />
-            <DarkMetric label="Debt plan" value={safe.existingDebtPaymentReserve} />
-            <DarkMetric label="Savings + cushion" value={safe.savingsRemaining + safe.safetyBuffer} />
-          </dl>
+          {safe.isCalculated && (
+            <div>
+              <dl className="grid grid-cols-2 gap-3">
+                <DarkMetric label="Cash today" value={safe.cashNow} />
+                <DarkMetric label="Bills and planned needs" value={safe.upcomingRequiredPayments + safe.plannedNeedsRemaining} />
+              </dl>
+              <details className="mt-2">
+                <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-200">See other reserves</summary>
+                <dl className="grid grid-cols-2 gap-3">
+                  <DarkMetric label="Protected cash and goals" value={safe.protectedCash} />
+                  <DarkMetric label="Card reserve" value={safe.cardPaymentReserve} />
+                  <DarkMetric label="Pending cash out" value={safe.pendingCashOutflows} />
+                  <DarkMetric label="Debt payments" value={safe.existingDebtPaymentReserve} />
+                  <DarkMetric label="Savings and cushion" value={safe.savingsRemaining + safe.safetyBuffer} />
+                </dl>
+              </details>
+            </div>
+          )}
         </div>
       </section>
 
       {!hasPlan && (
-        <SectionCard className="border-sky-200 bg-sky-50">
+        <SectionCard tone="blue">
           <SectionHeading eyebrow="Finish setup" title="Turn cash on hand into a useful spending guardrail" description="Your opening balances are saved. Complete the remaining foundations so Cash Control can calculate what is genuinely available." action={<PrimaryButton type="button" onClick={() => onNavigate("plan")}>Build my plan</PrimaryButton>} />
           <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <SetupItem label="Cash balances" complete={data.assetAccounts.length > 0} />
@@ -77,18 +91,18 @@ export default function Dashboard({ data, onNavigate }: DashboardProps) {
         </SectionCard>
       )}
 
-      <SectionCard className="bg-white">
+      <SectionCard tone="white">
         <SectionHeading eyebrow="Next step" title="What needs attention" />
         <p className="mt-5 rounded-2xl bg-sky-50 p-4 text-sm leading-6 text-slate-700">{insight}</p>
         <div className="mt-4 grid gap-2 sm:grid-cols-3">
-          <AttentionRow label="Pending activity" value={pending.length} action={() => onNavigate("activity")} />
-          <AttentionRow label="Needs a category" value={uncategorized.length} action={() => onNavigate("activity")} />
+          <AttentionRow label="Pending activity" value={pending.length} action={() => onShowTransactions("pending")} />
+          <AttentionRow label="Needs a category" value={uncategorized.length} action={() => onShowTransactions("uncategorized")} />
           <AttentionRow label="Plan categories over amount" value={variances.filter((item) => item.remaining < 0).length} action={() => onNavigate("plan")} />
         </div>
       </SectionCard>
 
       <SectionCard>
-          <SectionHeading eyebrow="This week" title="Your weekly check-in" description={`${formatDate(weekly.startDate)} – ${formatDate(weekly.endDate)}`} action={<SecondaryButton type="button" onClick={() => onNavigate("reviews")}>Open weekly review</SecondaryButton>} />
+          <SectionHeading eyebrow="This week" title="Your weekly check-in" description={`${formatDate(weekly.startDate)} – ${formatDate(weekly.endDate)}`} action={<SecondaryButton type="button" onClick={onWeeklyReview}>Open weekly review</SecondaryButton>} />
           <div className="mt-5 grid gap-3 sm:grid-cols-3">
             <LightMetric label="External cash received" value={weekly.incomeFunding + weekly.borrowedFunds} detail={`${formatCurrency(weekly.incomeFunding)} income · ${formatCurrency(weekly.borrowedFunds)} borrowed`} />
             <LightMetric label="Money spent" value={weekly.totalExpensesIncurred} />
@@ -125,7 +139,7 @@ export default function Dashboard({ data, onNavigate }: DashboardProps) {
         </SectionCard>
 
         <SectionCard>
-          <SectionHeading eyebrow="Recent activity" title="What you recorded" action={<SecondaryButton type="button" onClick={() => onNavigate("activity")}>See all</SecondaryButton>} />
+          <SectionHeading eyebrow="Recent activity" title="What you recorded" action={<SecondaryButton type="button" onClick={() => onShowTransactions("all")}>See all</SecondaryButton>} />
           {recent.length === 0 ? <div className="mt-5"><EmptyState title="No activity yet" description="Record your first money event and Cash Control will begin building your weekly picture." action={<PrimaryButton type="button" onClick={() => onNavigate("record")}>Record what happened</PrimaryButton>} /></div> : <div className="mt-5 divide-y divide-[#eadfc9]">{recent.map((transaction) => <div key={transaction.id} className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0"><div className="min-w-0"><p className="truncate text-sm font-medium text-[#020b24]">{transaction.description}</p><div className="mt-1 flex items-center gap-2 text-xs text-slate-500"><span>{formatDate(transaction.date)}</span><StatusPill status={transaction.status} /></div></div><span className="shrink-0 text-sm font-semibold text-[#020b24]">{formatCurrency(transaction.amount)}</span></div>)}</div>}
         </SectionCard>
       </div>

@@ -2,15 +2,24 @@ import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAt
 import { useId } from "react";
 import { parseNonNegativeAmount } from "@/lib/accounting/format";
 
+const cardTones = {
+  paper: "border-[#decfb0] bg-[#fdfaf4]",
+  white: "border-slate-200 bg-white",
+  blue: "border-sky-200 bg-sky-50",
+  navy: "border-[#020b24] bg-[#020b24] text-white",
+};
+
 export function SectionCard({
   children,
   className = "",
+  tone = "paper",
 }: {
   children: ReactNode;
   className?: string;
+  tone?: keyof typeof cardTones;
 }) {
   return (
-    <section className={`rounded-3xl border border-[#decfb0] bg-[#fdfaf4] p-5 shadow-sm md:p-7 ${className}`}>
+    <section className={`rounded-3xl border p-5 shadow-sm md:p-7 ${cardTones[tone]} ${className}`}>
       {children}
     </section>
   );
@@ -31,7 +40,7 @@ export function SectionHeading({
     <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
       <div>
         {eyebrow && (
-          <p className="text-[0.7rem] font-semibold uppercase tracking-[0.2em] text-[#8c7853]">
+          <p className="text-[0.7rem] font-semibold uppercase tracking-[0.2em] text-slate-600">
             {eyebrow}
           </p>
         )}
@@ -71,7 +80,7 @@ export function Field({
 }
 
 export const inputClass =
-  "w-full rounded-xl border border-[#d9cdb7] bg-white px-3 py-2.5 text-sm text-[#020b24] outline-none transition focus:border-sky-600 focus:ring-2 focus:ring-sky-200 disabled:cursor-not-allowed disabled:bg-slate-100";
+  "w-full rounded-xl border border-[#d9cdb7] bg-white px-3 py-2.5 text-base text-[#020b24] outline-none transition focus:border-sky-600 focus:ring-2 focus:ring-sky-200 disabled:cursor-not-allowed disabled:bg-slate-100 md:text-sm";
 
 export function TextInput(props: InputHTMLAttributes<HTMLInputElement>) {
   return <input {...props} className={`${inputClass} ${props.className ?? ""}`} />;

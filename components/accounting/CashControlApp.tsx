@@ -1,38 +1,67 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Activity, useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
 
 import { useAccountingStore } from "@/hooks/useAccountingStore";
+import { todayIso } from "@/lib/accounting/dates";
 import { createSampleData } from "@/lib/accounting/sampleData";
 import { createAccountingBackup, parseAccountingBackup } from "@/lib/accounting/persistence";
+import { DEFAULT_TRANSACTION_FILTERS, type TransactionScope } from "@/lib/accounting/transactionSearch";
 import type { Transaction } from "@/lib/accounting/types";
 
 import AccountsPanel from "./AccountsPanel";
 import Dashboard from "./Dashboard";
 import OnboardingFlow from "./OnboardingFlow";
 import PlanPanel from "./PlanPanel";
-import ReportsPanel from "./ReportsPanel";
+import ReportsPanel, { type ReportView } from "./ReportsPanel";
 import TransactionForm from "./TransactionForm";
 import TransactionLedger from "./TransactionLedger";
 import { DangerButton, PrimaryButton, SecondaryButton } from "./ui";
 
-type AppArea = "home" | "record" | "plan" | "activity" | "reviews" | "accounts";
+type AppArea = "home" | "record" | "plan" | "activity" | "reviews" | "accounts" | "settings";
 
-const areas: Array<{ id: AppArea; label: string; helper: string }> = [
-  { id: "home", label: "Today", helper: "What matters now" },
-  { id: "record", label: "Record", helper: "Add what happened" },
-  { id: "plan", label: "Plan", helper: "What money must cover" },
-  { id: "reviews", label: "Review", helper: "Daily, weekly, monthly" },
+const areas: Array<{ id: AppArea; label: string }> = [
+  { id: "home", label: "Today" },
+  { id: "activity", label: "Activity" },
+  { id: "record", label: "Record" },
+  { id: "plan", label: "Plan" },
+  { id: "reviews", label: "Review" },
+];
+const utilities: Array<{ id: AppArea; label: string }> = [
+  { id: "accounts", label: "Accounts" },
+  { id: "settings", label: "Data & backups" },
 ];
 const LAST_BACKUP_KEY = "cash-control-last-backup-at";
+const NAVIGATION_EVENT = "cash-control:navigation";
+
+function subscribeToNavigation(callback: () => void) {
+  window.addEventListener("popstate", callback);
+  window.addEventListener(NAVIGATION_EVENT, callback);
+  return () => {
+    window.removeEventListener("popstate", callback);
+    window.removeEventListener(NAVIGATION_EVENT, callback);
+  };
+}
+
+const readLocation = () => window.location.search;
+const serverLocation = () => "";
 
 export default function CashControlApp() {
   const store = useAccountingStore();
-  const [activeArea, setActiveArea] = useState<AppArea>("home");
+  const location = useSyncExternalStore(subscribeToNavigation, readLocation, serverLocation);
+  const params = new URLSearchParams(location);
+  const requestedArea = params.get("view");
+  const activeArea = [...areas, ...utilities].find(({ id }) => id === requestedArea)?.id ?? "home";
+  const requestedReview = params.get("period");
+  const reviewView = requestedReview === "weekly" || requestedReview === "monthly" ? requestedReview : "daily";
+  const [filters, setFilters] = useState({ ...DEFAULT_TRANSACTION_FILTERS });
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
+  const [workspaceVersion, setWorkspaceVersion] = useState(0);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [lastBackupAt, setLastBackupAt] = useState<string | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const focusPanel = useRef(false);
 
   useEffect(() => {
     try {
@@ -44,6 +73,13 @@ export default function CashControlApp() {
     }
   }, []);
 
+  useEffect(() => {
+    if (!focusPanel.current || !panel.current) return;
+    focusPanel.current = false;
+    panel.current.focus({ preventScroll: true });
+    panel.current.scrollIntoView({ block: "start", behavior: "instant" });
+  }, [activeArea, store.hydrated]);
+
   if (!store.hydrated) {
     return (
       <div className="mx-auto max-w-7xl px-4 py-16 text-center text-sm text-slate-600">
@@ -52,9 +88,44 @@ export default function CashControlApp() {
     );
   }
 
-  const navigate = (area: AppArea) => {
-    if (area !== "record") setEditingTransaction(null);
-    setActiveArea(area);
+  const areaHref = (area: AppArea, period: ReportView = "daily") => {
+    const next = new URLSearchParams(location);
+    if (area === "home") next.delete("view");
+    else next.set("view", area);
+    if (area === "reviews" && period !== "daily") next.set("period", period);
+    else next.delete("period");
+    const query = next.toString();
+    return query ? `/?${query}#app` : "/#app";
+  };
+
+  const navigate = (area: AppArea, period: ReportView = "daily") => {
+    if (area === activeArea && (area !== "reviews" || reviewView === period)) return;
+    if (area !== activeArea) focusPanel.current = true;
+    window.history.pushState(null, "", areaHref(area, period));
+    window.dispatchEvent(new Event(NAVIGATION_EVENT));
+  };
+
+  const navigateLink = (event: MouseEvent<HTMLAnchorElement>, area: AppArea) => {
+    if (event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    if (area === activeArea) {
+      panel.current?.focus({ preventScroll: true });
+      panel.current?.scrollIntoView({ block: "start", behavior: "instant" });
+      return;
+    }
+    navigate(area);
+  };
+
+  const showTransactions = (scope: TransactionScope, startDate = "", endDate = "") => {
+    setFilters({ ...DEFAULT_TRANSACTION_FILTERS, scope, startDate, endDate });
+    navigate("activity");
+  };
+
+  const resetWorkspace = () => {
+    setEditingTransaction(null);
+    setFilters({ ...DEFAULT_TRANSACTION_FILTERS });
+    setWorkspaceVersion((version) => version + 1);
+    navigate("home");
   };
 
   const loadSampleData = () => {
@@ -69,9 +140,7 @@ export default function CashControlApp() {
         "Loading sample data will replace the accounts and transactions currently saved in this browser. Continue?",
       )
     ) {
-      store.replaceAllData(createSampleData());
-      setEditingTransaction(null);
-      setActiveArea("home");
+      if (store.replaceAllData(createSampleData())) resetWorkspace();
     }
   };
 
@@ -82,8 +151,7 @@ export default function CashControlApp() {
       )
     ) {
       store.clearAllData();
-      setEditingTransaction(null);
-      setActiveArea("home");
+      resetWorkspace();
     }
   };
 
@@ -113,8 +181,7 @@ export default function CashControlApp() {
   const startPersonalRecords = () => {
     if (!window.confirm("Leave sample data and start your own records? The sample will be removed from this browser.")) return;
     store.clearAllData();
-    setEditingTransaction(null);
-    setActiveArea("home");
+    resetWorkspace();
   };
 
   const importBackup = async (file?: File) => {
@@ -133,8 +200,7 @@ export default function CashControlApp() {
       }
       if (!window.confirm("Import this backup and replace the records currently saved in this browser?")) return;
       if (!store.replaceAllData(result.data)) return;
-      setEditingTransaction(null);
-      setActiveArea("home");
+      resetWorkspace();
       setBackupMessage("Backup opened.");
     } catch {
       setBackupMessage("Import stopped: the selected file is not valid JSON.");
@@ -158,6 +224,7 @@ export default function CashControlApp() {
       type="file"
       accept="application/json,.json"
       className="sr-only"
+      tabIndex={-1}
       aria-label="Choose a Cash Control JSON backup"
       onChange={(event) => void importBackup(event.target.files?.[0])}
     />
@@ -196,7 +263,7 @@ export default function CashControlApp() {
         {!store.needsRecovery && <OnboardingFlow
           onComplete={(data) => {
             store.replaceAllData(data);
-            setActiveArea("home");
+            navigate("home");
           }}
           onLoadSample={loadSampleData}
           onImportBackup={() => importInput.current?.click()}
@@ -206,52 +273,37 @@ export default function CashControlApp() {
   }
 
   return (
-    <section className="bg-[#f5f7fa] pb-16">
-      <div className="mx-auto max-w-7xl px-4 pt-8 md:pt-10">
-        {conflictNotice}
-        <div className="rounded-3xl border border-slate-200 bg-white p-3 shadow-sm md:p-4">
-          <div className="flex items-center justify-between gap-3 px-2 py-2">
-            <div>
-              <p className="text-[0.7rem] font-semibold uppercase tracking-[0.2em] text-sky-700">Cash Control</p>
-              <h2 className="mt-1 text-lg font-semibold text-[#020b24]">Your money, one clear next step.</h2>
-            </div>
-            <PrimaryButton type="button" className="shrink-0" onClick={() => navigate("record")}>+ Record</PrimaryButton>
-          </div>
-
-          <nav className="mt-3 grid grid-cols-2 gap-2 border-t border-slate-100 pt-3 md:grid-cols-4" aria-label="Cash Control application">
-            {areas.map((area) => (
-              <button key={area.id} type="button" aria-current={activeArea === area.id ? "page" : undefined} onClick={() => navigate(area.id)} className={`rounded-xl px-4 py-3 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 ${activeArea === area.id ? "bg-[#020b24] text-white" : "bg-slate-50 text-[#020b24] hover:bg-sky-50"}`}>
-                <span className="block text-sm font-semibold">{area.label}</span>
-                <span className={`mt-0.5 hidden text-xs sm:block ${activeArea === area.id ? "text-slate-300" : "text-slate-500"}`}>{area.helper}</span>
-              </button>
+    <section className="border-y border-slate-200 bg-[#f5f7fa] pb-12 sm:pb-16">
+      <div className="sticky top-16 z-20 border-b border-slate-200 bg-white shadow-sm">
+        <div className="mx-auto max-w-7xl px-3 sm:px-6 lg:px-8 md:flex md:items-center md:justify-between md:gap-4">
+          <nav className="grid grid-cols-5 gap-0.5 py-2 md:flex md:gap-1" aria-label="Cash Control application">
+            {areas.map(({ id, label }) => (
+              <a key={id} href={areaHref(id, reviewView)} aria-current={activeArea === id ? "page" : undefined}
+                onClick={(event) => navigateLink(event, id)}
+                className={`flex min-h-11 items-center justify-center rounded-lg px-1 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 sm:px-4 ${activeArea === id ? "bg-[#020b24] text-white" : "text-slate-700 hover:bg-slate-100"}`}>
+                {label}
+              </a>
             ))}
           </nav>
-
-          <details className="mt-3 border-t border-slate-100 pt-3">
-            <summary className="cursor-pointer px-2 text-sm font-medium text-slate-600">Settings & data</summary>
-            <div className="mt-3 flex flex-wrap gap-2 px-2 pb-1">
-              <SecondaryButton type="button" onClick={() => setActiveArea("accounts")}>Accounts and meal plans</SecondaryButton>
-              <SecondaryButton type="button" onClick={() => setActiveArea("activity")}>Full transaction ledger</SecondaryButton>
-              <SecondaryButton type="button" onClick={exportBackup}>Export backup</SecondaryButton>
-              <SecondaryButton type="button" onClick={() => importInput.current?.click()}>Import backup</SecondaryButton>
-              <SecondaryButton type="button" onClick={loadSampleData}>Load sample data</SecondaryButton>
-              {backupPicker}
-              <DangerButton type="button" className="sm:ml-auto" onClick={clearAllData}>Clear all data</DangerButton>
-            </div>
-          </details>
+          <nav aria-label="Workspace settings" className="flex items-center justify-end gap-1 border-t border-slate-100 md:border-0">
+            {utilities.map(({ id, label }) => (
+              <a key={id} href={areaHref(id)} aria-current={activeArea === id ? "page" : undefined}
+                onClick={(event) => navigateLink(event, id)}
+                className={`inline-flex min-h-11 items-center rounded-lg px-3 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-sky-600 sm:text-sm ${activeArea === id ? "bg-slate-100 text-slate-950 underline underline-offset-4" : "text-slate-600 hover:bg-slate-50"}`}>
+                {label}
+              </a>
+            ))}
+          </nav>
         </div>
-
+      </div>
+      <div className="mx-auto max-w-7xl px-4 pt-5 sm:px-6 sm:pt-7 lg:px-8">
+        {conflictNotice}
         {store.data.profile?.isSampleData && (
           <div className="mt-4 flex flex-col gap-3 rounded-2xl border border-violet-200 bg-violet-50 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
             <div><p className="text-sm font-semibold text-violet-950">Sample data — explore freely</p><p className="mt-0.5 text-xs text-violet-800">Nothing here is your personal financial record.</p></div>
             <SecondaryButton type="button" onClick={startPersonalRecords}>Start my personal records</SecondaryButton>
           </div>
         )}
-
-        <div className="mt-4 flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between">
-          <div><p className="font-semibold text-[#020b24]">Saved only in this browser</p><p className="mt-0.5 text-xs leading-5 text-slate-600">Records do not automatically follow you to another device and may be lost if browser data is cleared. {lastBackupAt ? `Last backup exported ${formatBackupTime(lastBackupAt)}.` : "No backup has been exported from this browser yet."}</p></div>
-          <SecondaryButton type="button" className="shrink-0" onClick={exportBackup}>Export backup</SecondaryButton>
-        </div>
 
         {store.storageMessage && (
           <div role="alert" className="mt-4 flex items-start justify-between gap-4 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
@@ -272,34 +324,40 @@ export default function CashControlApp() {
           </div>
         )}
 
-        <div className="mt-8">
+        <div ref={panel} tabIndex={-1} role="region" aria-label={`${[...areas, ...utilities].find(({ id }) => id === activeArea)?.label ?? "Cash Control"} view`}
+          className="min-w-0 scroll-mt-[10.625rem] pt-3 outline-none md:scroll-mt-[7.8125rem]">
           {activeArea === "home" && (
             <Dashboard
               data={store.data}
               onNavigate={(area) => navigate(area)}
+              onShowTransactions={showTransactions}
+              onWeeklyReview={() => navigate("reviews", "weekly")}
             />
           )}
-          {activeArea === "record" && (
-            <TransactionForm
-              key={editingTransaction?.id ?? "new-transaction"}
-              data={store.data}
-              editingTransaction={editingTransaction}
-              onSave={(transaction) => {
-                if (!store.upsertTransaction(transaction)) return false;
-                if (editingTransaction) {
+          <Activity key={`record-${workspaceVersion}`} mode={activeArea === "record" && !editingTransaction ? "visible" : "hidden"}>
+            <TransactionForm data={store.data} onSave={store.upsertTransaction} onCreateAccount={() => navigate("accounts")} />
+          </Activity>
+          {editingTransaction && (
+            <Activity mode={activeArea === "record" ? "visible" : "hidden"}>
+              <TransactionForm
+                key={editingTransaction.id}
+                data={store.data}
+                editingTransaction={editingTransaction}
+                onSave={(transaction) => {
+                  if (!store.upsertTransaction(transaction)) return false;
                   setEditingTransaction(null);
-                  setActiveArea("activity");
-                }
-                return true;
-              }}
-              onCancelEdit={() => {
-                setEditingTransaction(null);
-                setActiveArea("activity");
-              }}
-              onCreateAccount={() => setActiveArea("accounts")}
-            />
+                  navigate("activity");
+                  return true;
+                }}
+                onCancelEdit={() => {
+                  setEditingTransaction(null);
+                  navigate("activity");
+                }}
+                onCreateAccount={() => navigate("accounts")}
+              />
+            </Activity>
           )}
-          {activeArea === "plan" && (
+          <Activity key={`plan-${workspaceVersion}-${todayIso().slice(0, 7)}`} mode={activeArea === "plan" ? "visible" : "hidden"}>
             <PlanPanel
               data={store.data}
               onSavePlan={store.saveMonthlyPlan}
@@ -309,16 +367,22 @@ export default function CashControlApp() {
               onSaveGoal={store.upsertGoal}
               onDeleteGoal={store.deleteGoal}
             />
-          )}
+          </Activity>
           {activeArea === "activity" && (
             <TransactionLedger
               data={store.data}
+              filters={filters}
+              onFiltersChange={setFilters}
               onEdit={(transaction) => {
+                if (editingTransaction && editingTransaction.id !== transaction.id &&
+                    !window.confirm(`Discard the edit to “${editingTransaction.description}” and edit “${transaction.description}” instead?`)) return;
                 setEditingTransaction(transaction);
-                setActiveArea("record");
+                navigate("record");
               }}
-              onDelete={store.deleteTransaction}
-              onRecord={() => setActiveArea("record")}
+              onDelete={(id) => {
+                if (store.deleteTransaction(id) && editingTransaction?.id === id) setEditingTransaction(null);
+              }}
+              onRecord={() => navigate("record")}
             />
           )}
           {activeArea === "accounts" && (
@@ -332,7 +396,33 @@ export default function CashControlApp() {
               onDeleteMealPlan={store.deleteMealPlanAccount}
             />
           )}
-          {activeArea === "reviews" && <ReportsPanel data={store.data} />}
+          <Activity key={`reviews-${workspaceVersion}`} mode={activeArea === "reviews" ? "visible" : "hidden"}>
+            <ReportsPanel data={store.data} view={reviewView}
+              onViewChange={(view) => navigate("reviews", view)} onShowTransactions={showTransactions} />
+          </Activity>
+          {activeArea === "settings" && (
+            <div className="max-w-3xl space-y-5">
+              <h2 className="text-2xl font-semibold text-slate-950">Data & backups</h2>
+              <section className="rounded-2xl border border-slate-200 bg-white p-5">
+                <h3 className="font-semibold text-slate-950">Browser storage</h3>
+                <p className="mt-2 text-sm leading-6 text-slate-600">Records stay in this browser. Export a backup to move them to another device or recover them if browser data is cleared.</p>
+                <p className="mt-2 text-sm text-slate-600">{lastBackupAt ? `Last export: ${formatBackupTime(lastBackupAt)}.` : "No backup exported yet."}</p>
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <PrimaryButton type="button" onClick={exportBackup}>Export backup</PrimaryButton>
+                  <SecondaryButton type="button" onClick={() => importInput.current?.click()}>Import backup</SecondaryButton>
+                  {backupPicker}
+                </div>
+              </section>
+              <section className="rounded-2xl border border-slate-200 bg-white p-5">
+                <h3 className="font-semibold text-slate-950">Replace browser records</h3>
+                <p className="mt-2 text-sm leading-6 text-slate-600">These actions replace or remove your current records. Export a copy first if you want to keep them.</p>
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <SecondaryButton type="button" onClick={loadSampleData}>Load sample data</SecondaryButton>
+                  <DangerButton type="button" onClick={clearAllData}>Clear all data</DangerButton>
+                </div>
+              </section>
+            </div>
+          )}
         </div>
       </div>
     </section>

@@ -1,0 +1,174 @@
+import { expect, test } from "@playwright/test";
+
+const account = {
+  id: "cash", name: "Campus Checking", type: "checking",
+  openingBalance: 250, openingBalanceDate: "2026-02-01",
+};
+const fixtures = [
+  { id: "market", description: "Campus Market", note: "Club reimbursement receipt", amount: 18.50, category: "groceries", status: "posted", date: "2026-02-09" },
+  { id: "transit", description: "Bus pass", amount: 40, category: "gas-transportation", status: "pending", date: "2026-02-10" },
+  { id: "book", description: "Bookstore", amount: 12, category: "uncategorized", status: "posted", date: "2026-02-10" },
+];
+
+async function openWorkspace(page, path = "/", options = {}) {
+  await page.clock.setFixedTime(new Date(2026, 1, 10, 12));
+  await page.addInitScript(({ account, transactions, monthlyPlans }) => {
+    if (sessionStorage.getItem("activitySeeded")) return;
+    sessionStorage.setItem("activitySeeded", "true");
+    localStorage.setItem("cash-control-accounting:v1", JSON.stringify({
+      version: 1,
+      profile: { onboardingComplete: true, priorities: [] },
+      assetAccounts: [account],
+      liabilityAccounts: [],
+      monthlyPlans,
+      transactions: transactions.map((entry) => ({
+        ...entry,
+        type: "expense",
+        paymentAccountId: "cash",
+        paymentAccountType: "asset",
+        createdAt: `${entry.date}T12:00:00Z`,
+      })),
+    }));
+  }, { account, transactions: options.transactions ?? fixtures, monthlyPlans: options.monthlyPlans ?? [] });
+  await page.goto(path);
+}
+
+test("desktop search finds notes, categories, account names, and amounts", async ({ page }) => {
+  await openWorkspace(page, "/?view=activity#app");
+  const table = page.getByRole("table", { name: "Transactions" });
+  await expect(table.getByRole("row")).toHaveCount(4);
+  const search = page.getByRole("searchbox", { name: "Search transactions" });
+  for (const query of ["reimbursement", "groceries", "campus checking receipt", "$18.50"]) {
+    await search.fill(query);
+    await expect(table.getByRole("row")).toHaveCount(2);
+    await expect(table.getByRole("row", { name: /Campus Market/ })).toBeVisible();
+    expect(page.url()).not.toContain(encodeURIComponent(query));
+  }
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await page.getByLabel("Sort by").selectOption("highest");
+  await expect(table.getByRole("row").nth(1)).toContainText("Bus pass");
+  await page.getByText("More filters", { exact: true }).click();
+  await page.getByLabel("From date").fill("2026-02-10");
+  await expect(table.getByRole("row")).toHaveCount(3);
+  await page.getByLabel("To date").fill("2026-02-08");
+  await expect(page.getByText("From date must be on or before To date.")).toBeVisible();
+});
+
+test("amount search never matches a larger transaction that contains the same digits", async ({ page }) => {
+  await openWorkspace(page, "/?view=activity#app", {
+    transactions: [...fixtures, { ...fixtures[0], id: "large", description: "Campus Market Bulk Order", amount: 118.50 }],
+  });
+  const search = page.getByRole("searchbox", { name: "Search transactions" });
+  const table = page.getByRole("table", { name: "Transactions" });
+  for (const query of ["$18.50", "18.5", "campus market $ 18.50"]) {
+    await search.fill(query);
+    await expect(table.getByRole("row")).toHaveCount(2);
+    await expect(table.getByRole("cell", { name: "Campus Market", exact: false }).first()).toBeVisible();
+    await expect(table.getByRole("row", { name: /Bulk Order/ })).toHaveCount(0);
+  }
+  await search.fill("feb 9 2026");
+  await expect(table.getByRole("row")).toHaveCount(3);
+});
+
+test("mobile keeps navigation visible and uses transaction cards without horizontal scrolling", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 700 });
+  await openWorkspace(page);
+  const siteMenu = page.getByRole("button", { name: "Menu", exact: true });
+  await siteMenu.click();
+  await expect(page.getByRole("navigation", { name: "More website links" })).toBeVisible();
+  await siteMenu.press("Escape");
+  await expect(siteMenu).toBeFocused();
+  await expect(page.getByRole("navigation", { name: "More website links" })).toHaveCount(0);
+  await page.getByRole("link", { name: "Open app", exact: true }).click();
+  const nav = page.getByRole("navigation", { name: "Cash Control application" });
+  await nav.getByRole("link", { name: "Activity" }).click();
+  await expect(page).toHaveURL(/view=activity#app/);
+  await expect(nav.getByRole("link", { name: "Activity" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("region", { name: "Activity view" })).toBeFocused();
+  const cards = page.getByRole("list", { name: "Transactions" });
+  await expect(cards.getByRole("listitem")).toHaveCount(3);
+  await expect(page.getByRole("table", { name: "Transactions" })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await page.evaluate(() => window.scrollBy({ top: 575, behavior: "instant" }));
+  const navBounds = await nav.boundingBox();
+  expect(navBounds?.y).toBeGreaterThanOrEqual(63);
+  expect(navBounds?.y).toBeLessThan(120);
+  const search = page.getByRole("searchbox", { name: "Search transactions" });
+  await search.fill("club reimbursement");
+  await expect(cards.getByRole("listitem")).toHaveCount(1);
+  await cards.getByText("Details", { exact: true }).click();
+  await expect(cards.getByText("Club reimbursement receipt")).toBeVisible();
+  await nav.getByRole("link", { name: "Plan" }).click();
+  await page.goBack();
+  await expect(search).toHaveValue("club reimbursement");
+  await expect(cards.getByRole("listitem")).toHaveCount(1);
+});
+
+test("dashboard and weekly review open the relevant transaction scope", async ({ page }) => {
+  await openWorkspace(page);
+  await page.getByRole("button", { name: /Pending activity/ }).click();
+  await expect(page.getByRole("button", { name: "Pending", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("row", { name: /Bus pass/ })).toBeVisible();
+  await page.getByRole("link", { name: "Today", exact: true }).click();
+  await page.getByRole("button", { name: "Open weekly review" }).click();
+  await expect(page).toHaveURL(/view=reviews&period=weekly#app/);
+  await expect(page.getByRole("button", { name: "Weekly", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: /Review uncategorized/ }).click();
+  await expect(page.getByRole("row", { name: /Bookstore/ })).toBeVisible();
+  await expect(page.getByRole("row", { name: /Bus pass/ })).toHaveCount(0);
+});
+
+test("switching views preserves new transaction, edit, and plan drafts", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openWorkspace(page, "/?view=record#app");
+  const nav = page.getByRole("navigation", { name: "Cash Control application" });
+  const description = page.getByRole("textbox", { name: "Description", exact: true });
+  await description.fill("New expense draft");
+  await nav.getByRole("link", { name: "Plan" }).click();
+  const cushion = page.getByRole("textbox", { name: /^Cash cushion/ });
+  await cushion.fill("25.001");
+  await nav.getByRole("link", { name: "Activity" }).click();
+  const card = page.getByRole("list", { name: "Transactions" }).getByRole("listitem").filter({ hasText: "Campus Market" });
+  await card.getByText("Details", { exact: true }).click();
+  await card.getByRole("button", { name: "Edit" }).click();
+  await description.fill("Expense edit draft");
+  await nav.getByRole("link", { name: "Today" }).click();
+  await page.goBack();
+  await expect(description).toHaveValue("Expense edit draft");
+  await page.getByRole("button", { name: "Cancel editing" }).click();
+  await nav.getByRole("link", { name: "Record" }).click();
+  await expect(description).toHaveValue("New expense draft");
+  await nav.getByRole("link", { name: "Plan" }).click();
+  await expect(cushion).toHaveValue("25.001");
+  await expect(cushion).toHaveAttribute("aria-invalid", "true");
+});
+
+test("monthly comparison fits a phone and keeps the selected month across views", async ({ page }) => {
+  await openWorkspace(page, "/?view=reviews&period=monthly#app", {
+    monthlyPlans: [{
+      month: "2026-02", expectedIncome: 0, plannedDebtPayment: 0, plannedSavings: 0, safetyBuffer: 0,
+      categoryBudgets: { groceries: 40 },
+    }],
+  });
+  const table = page.getByRole("table", { name: "Plan versus actual" });
+  await expect(table.getByRole("row", { name: /Groceries.*\$40\.00.*\$18\.50.*\$21\.50 remaining/ })).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 700 });
+  const list = page.getByRole("list", { name: "Plan versus actual" });
+  const groceries = list.getByRole("listitem").filter({ hasText: "Groceries" });
+  await expect(groceries).toContainText("$40.00");
+  await expect(groceries).toContainText("$18.50");
+  await expect(groceries).toContainText("$21.50 remaining");
+  await expect(table).toHaveCount(0);
+  expect(await list.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  const month = page.getByLabel("Choose a month");
+  await month.fill("");
+  await expect(month).toHaveValue("2026-02");
+  await page.getByRole("button", { name: "← Previous", exact: true }).click();
+  await expect(month).toHaveValue("2026-01");
+  await page.getByRole("link", { name: "Activity", exact: true }).click();
+  await page.goBack();
+  await expect(month).toHaveValue("2026-01");
+  await page.getByRole("button", { name: "Next →", exact: true }).click();
+  await expect(groceries).toBeVisible();
+});
