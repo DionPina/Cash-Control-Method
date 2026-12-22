@@ -8,6 +8,7 @@ import {
   RECORD_CHOICES,
 } from "@/lib/accounting/constants";
 import { todayIso } from "@/lib/accounting/dates";
+import { billDueDate, isBillMonth } from "@/lib/accounting/obligations";
 import { formatCurrency, parseNonNegativeAmount, parsePositiveAmount } from "@/lib/accounting/format";
 import { createId } from "@/lib/accounting/id";
 import type {
@@ -23,6 +24,7 @@ import { validateTransaction } from "@/lib/accounting/validation";
 import {
   EmptyState,
   Field,
+  MoneyTextInput,
   PrimaryButton,
   SecondaryButton,
   SectionCard,
@@ -35,7 +37,7 @@ import {
 type TransactionFormProps = {
   data: AccountingData;
   editingTransaction?: Transaction | null;
-  onSave: (transaction: Transaction) => void;
+  onSave: (transaction: Transaction) => boolean;
   onCancelEdit?: () => void;
   onCreateAccount: () => void;
 };
@@ -72,11 +74,20 @@ export default function TransactionForm({
   const [expenseCategory, setExpenseCategory] = useState<ExpenseCategory>(
     editingTransaction?.type === "expense" ? editingTransaction.category : "uncategorized",
   );
+  const initialBill = editingTransaction?.type === "expense" ? editingTransaction.billPayment : undefined;
+  const [billId, setBillId] = useState(initialBill?.obligationId ?? "");
+  const [billMonth, setBillMonth] = useState(initialBill?.month ?? "");
+  const linkedBill = data.obligations?.find((bill) => bill.id === billId);
   const [principalAmount, setPrincipalAmount] = useState(
     editingTransaction?.type === "debt-payment" ? String(editingTransaction.principalAmount) : "",
   );
   const [interestAmount, setInterestAmount] = useState(
     editingTransaction?.type === "debt-payment" ? String(editingTransaction.interestAmount) : "",
+  );
+  const [purchasePrincipalAmount, setPurchasePrincipalAmount] = useState(
+    editingTransaction?.type === "debt-payment" && editingTransaction.purchasePrincipalAmount !== undefined
+      ? String(editingTransaction.purchasePrincipalAmount)
+      : "",
   );
   const [errors, setErrors] = useState<string[]>([]);
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
@@ -121,6 +132,7 @@ export default function TransactionForm({
         paymentAccountType: paymentAccountType === "liability" ? "liability" : "asset",
         paymentAccountId,
         category: expenseCategory,
+        billPayment: billId ? { obligationId: billId, month: billMonth } : undefined,
       };
     }
     if (type === "borrowing") {
@@ -143,6 +155,7 @@ export default function TransactionForm({
         liabilityAccountId,
         principalAmount: principal,
         interestAmount: interest,
+        purchasePrincipalAmount: purchasePrincipalAmount === "" ? undefined : (parseNonNegativeAmount(purchasePrincipalAmount) ?? Number.NaN),
       };
     }
     if (type === "meal-plan-funding") {
@@ -170,7 +183,10 @@ export default function TransactionForm({
       return;
     }
 
-    onSave(transaction);
+    if (!onSave(transaction)) {
+      setSavedMessage(null);
+      return;
+    }
     setErrors([]);
     setSavedMessage(editingTransaction ? "Transaction updated." : "Transaction added to the ledger.");
     if (!editingTransaction) {
@@ -179,6 +195,7 @@ export default function TransactionForm({
       setNote("");
       setPrincipalAmount("");
       setInterestAmount("");
+      setPurchasePrincipalAmount("");
     }
   };
 
@@ -227,7 +244,7 @@ export default function TransactionForm({
           <Field label="Description"><TextInput value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What happened?" /></Field>
 
           {type !== "debt-payment" && (
-            <Field label="Amount"><TextInput inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="0.00" /></Field>
+            <Field label="Amount"><MoneyTextInput value={amount} onChange={setAmount} /></Field>
           )}
 
           {type === "income" && (
@@ -241,6 +258,30 @@ export default function TransactionForm({
             <>
               <Field label="Payment account"><SelectInput value={paymentAccount} onChange={(event) => setPaymentAccount(event.target.value)}><option value="">Select an account</option><optgroup label="Cash accounts">{data.assetAccounts.map((account) => <option key={account.id} value={`asset:${account.id}`}>{account.name}</option>)}</optgroup><optgroup label="Credit cards and liabilities">{data.liabilityAccounts.map((account) => <option key={account.id} value={`liability:${account.id}`}>{account.name}</option>)}</optgroup></SelectInput></Field>
               <Field label="Expense category" helper="You can leave this uncategorized and review it later."><SelectInput value={expenseCategory} onChange={(event) => setExpenseCategory(event.target.value as ExpenseCategory)}>{EXPENSE_CATEGORIES.map((category) => <option key={category.value} value={category.value}>{category.label}</option>)}</SelectInput></Field>
+              {Boolean(data.obligations?.length) && (
+                <>
+                  <Field label="Match to a bill" helper="Choose the bill this transaction pays.">
+                    <SelectInput value={billId} onChange={(event) => {
+                      const id = event.target.value;
+                      setBillId(id);
+                      const bill = data.obligations?.find((item) => item.id === id);
+                      if (bill) {
+                        setExpenseCategory(bill.category);
+                        const paymentMonth = date.slice(0, 7);
+                        setBillMonth(bill.firstMonth && bill.firstMonth > paymentMonth ? bill.firstMonth : paymentMonth);
+                      }
+                    }}>
+                      <option value="">No bill matched</option>
+                      {data.obligations?.map((bill) => <option key={bill.id} value={bill.id}>{bill.name}</option>)}
+                    </SelectInput>
+                  </Field>
+                  {linkedBill && (
+                    <Field label="Billing month" helper={isBillMonth(billMonth) ? `Bill due ${billDueDate(linkedBill, billMonth)}` : "Choose the month this payment covers."}>
+                      <TextInput type="month" value={billMonth} min={linkedBill.firstMonth} onChange={(event) => setBillMonth(event.target.value)} />
+                    </Field>
+                  )}
+                </>
+              )}
             </>
           )}
 
@@ -255,8 +296,9 @@ export default function TransactionForm({
             <>
               <AssetSelect label="Cash account used" value={assetAccountId} onChange={setAssetAccountId} data={data} />
               <LiabilitySelect label="Liability being paid" value={liabilityAccountId} onChange={setLiabilityAccountId} data={data} />
-              <Field label="Principal amount" helper="This portion reduces the balance owed."><TextInput inputMode="decimal" value={principalAmount} onChange={(event) => setPrincipalAmount(event.target.value)} placeholder="0.00" /></Field>
-              <Field label="Interest amount" helper="Interest is recorded as an expense."><TextInput inputMode="decimal" value={interestAmount} onChange={(event) => setInterestAmount(event.target.value)} placeholder="0.00" /></Field>
+              <Field label="Principal amount" helper="This portion reduces the balance owed."><MoneyTextInput value={principalAmount} onChange={setPrincipalAmount} /></Field>
+              <Field label="Interest amount" helper="Interest is recorded as an expense."><MoneyTextInput value={interestAmount} onChange={setInterestAmount} /></Field>
+              <Field label="Principal covering recent purchases" helper="Leave blank to apply principal to unpaid recorded purchases first. Any remainder pays the balance you already owed."><MoneyTextInput value={purchasePrincipalAmount} onChange={setPurchasePrincipalAmount} placeholder="Automatic" /></Field>
               <div className="rounded-xl border border-[#decfb0] bg-sky-50 px-4 py-3 text-sm md:col-span-2">
                 Total payment: <span className="font-semibold">{formatCurrency((parseNonNegativeAmount(principalAmount) ?? 0) + (parseNonNegativeAmount(interestAmount) ?? 0))}</span>
               </div>

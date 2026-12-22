@@ -6,6 +6,7 @@ import type {
   MealPlanAccount,
   Transaction,
 } from "./types.ts";
+import { toCents } from "./format.ts";
 
 type Boundary = {
   date: string;
@@ -73,7 +74,7 @@ export function calculateAssetBalance(
 ): number {
   if (!accountIsOpen(account.openingBalanceDate, boundary)) return 0;
 
-  return transactions.reduce((balance, transaction) => {
+  const cents = transactions.reduce((balance, transaction) => {
     if (
       transaction.id === excludedTransactionId ||
       !transactionIsIncluded(transaction, boundary)
@@ -84,37 +85,38 @@ export function calculateAssetBalance(
     switch (transaction.type) {
       case "income":
         return transaction.destinationAssetAccountId === account.id
-          ? balance + transaction.amount
+          ? balance + toCents(transaction.amount)
           : balance;
       case "expense":
         return transaction.paymentAccountType === "asset" &&
           transaction.paymentAccountId === account.id
-          ? balance - transaction.amount
+          ? balance - toCents(transaction.amount)
           : balance;
       case "borrowing":
         return transaction.destinationAssetAccountId === account.id
-          ? balance + transaction.amount
+          ? balance + toCents(transaction.amount)
           : balance;
       case "debt-payment":
         return transaction.cashAccountId === account.id
-          ? balance - transaction.amount
+          ? balance - toCents(transaction.amount)
           : balance;
       case "transfer":
         if (transaction.sourceAssetAccountId === account.id) {
-          return balance - transaction.amount;
+          return balance - toCents(transaction.amount);
         }
         if (transaction.destinationAssetAccountId === account.id) {
-          return balance + transaction.amount;
+          return balance + toCents(transaction.amount);
         }
         return balance;
       case "meal-plan-funding":
         return transaction.paymentAccountType === "asset" && transaction.paymentAccountId === account.id
-          ? balance - transaction.amount
+          ? balance - toCents(transaction.amount)
           : balance;
       case "meal-plan-use":
         return balance;
     }
-  }, account.openingBalance);
+  }, toCents(account.openingBalance));
+  return cents / 100;
 }
 
 export function calculateLiabilityBalance(
@@ -125,7 +127,7 @@ export function calculateLiabilityBalance(
 ): number {
   if (!accountIsOpen(account.openingBalanceDate, boundary)) return 0;
 
-  return transactions.reduce((balance, transaction) => {
+  const cents = transactions.reduce((balance, transaction) => {
     if (
       transaction.id === excludedTransactionId ||
       !transactionIsIncluded(transaction, boundary)
@@ -137,24 +139,25 @@ export function calculateLiabilityBalance(
       case "expense":
         return transaction.paymentAccountType === "liability" &&
           transaction.paymentAccountId === account.id
-          ? balance + transaction.amount
+          ? balance + toCents(transaction.amount)
           : balance;
       case "borrowing":
         return transaction.liabilityAccountId === account.id
-          ? balance + transaction.amount
+          ? balance + toCents(transaction.amount)
           : balance;
       case "debt-payment":
         return transaction.liabilityAccountId === account.id
-          ? balance - transaction.principalAmount
+          ? balance - toCents(transaction.principalAmount)
           : balance;
       case "meal-plan-funding":
         return transaction.paymentAccountType === "liability" && transaction.paymentAccountId === account.id
-          ? balance + transaction.amount
+          ? balance + toCents(transaction.amount)
           : balance;
       default:
         return balance;
     }
-  }, account.openingBalance);
+  }, toCents(account.openingBalance));
+  return cents / 100;
 }
 
 export function transactionReferencesMealPlan(transaction: Transaction, accountId: string): boolean {
@@ -169,12 +172,13 @@ export function calculateMealPlanBalance(
   excludedTransactionId?: string,
 ): number {
   if (!accountIsOpen(account.openingBalanceDate, boundary)) return 0;
-  return transactions.reduce((balance, transaction) => {
+  const cents = transactions.reduce((balance, transaction) => {
     if (transaction.id === excludedTransactionId || !transactionIsIncluded(transaction, boundary)) return balance;
-    if (transaction.type === "meal-plan-funding" && transaction.mealPlanAccountId === account.id) return balance + transaction.amount;
-    if (transaction.type === "meal-plan-use" && transaction.mealPlanAccountId === account.id) return balance - transaction.amount;
+    if (transaction.type === "meal-plan-funding" && transaction.mealPlanAccountId === account.id) return balance + toCents(transaction.amount);
+    if (transaction.type === "meal-plan-use" && transaction.mealPlanAccountId === account.id) return balance - toCents(transaction.amount);
     return balance;
-  }, account.openingBalance);
+  }, toCents(account.openingBalance));
+  return cents / 100;
 }
 
 export function calculateFinancialPosition(
@@ -195,24 +199,24 @@ export function calculateFinancialPosition(
       name: account.name,
       balance: calculateLiabilityBalance(account, data.transactions, boundary),
     }));
-  const totalCash = assetBalances.reduce((sum, account) => sum + account.balance, 0);
-  const totalLiabilities = liabilityBalances.reduce(
-    (sum, account) => sum + account.balance,
+  const cashCents = assetBalances.reduce((sum, account) => sum + toCents(account.balance), 0);
+  const liabilityCents = liabilityBalances.reduce(
+    (sum, account) => sum + toCents(account.balance),
     0,
   );
   const restrictedBalances = (data.mealPlanAccounts ?? [])
     .filter((account) => account.openingBalanceDate <= boundary.date)
     .map((account) => ({ id: account.id, name: account.name, balance: calculateMealPlanBalance(account, data.transactions, boundary) }));
-  const totalRestricted = restrictedBalances.reduce((sum, account) => sum + account.balance, 0);
+  const restrictedCents = restrictedBalances.reduce((sum, account) => sum + toCents(account.balance), 0);
 
   return {
     assetBalances,
     liabilityBalances,
-    totalCash,
+    totalCash: cashCents / 100,
     restrictedBalances,
-    totalRestricted,
-    totalLiabilities,
-    netFinancialPosition: totalCash + totalRestricted - totalLiabilities,
+    totalRestricted: restrictedCents / 100,
+    totalLiabilities: liabilityCents / 100,
+    netFinancialPosition: (cashCents + restrictedCents - liabilityCents) / 100,
   };
 }
 

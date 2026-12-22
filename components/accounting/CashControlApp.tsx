@@ -35,7 +35,13 @@ export default function CashControlApp() {
   const importInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    setLastBackupAt(window.localStorage.getItem(LAST_BACKUP_KEY));
+    try {
+      const lastExport = window.localStorage.getItem(LAST_BACKUP_KEY);
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- browser-only metadata
+      setLastBackupAt(lastExport);
+    } catch {
+      // Backup files are available even if browser storage is blocked.
+    }
   }, []);
 
   if (!store.hydrated) {
@@ -81,19 +87,27 @@ export default function CashControlApp() {
     }
   };
 
-  const exportBackup = () => {
-    const backup = createAccountingBackup(store.data);
-    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
+  const downloadJson = (content: string, name: string) => {
+    const blob = new Blob([content], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `cash-control-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    link.download = name;
     link.click();
     URL.revokeObjectURL(url);
-    const exportedAt = new Date().toISOString();
-    window.localStorage.setItem(LAST_BACKUP_KEY, exportedAt);
-    setLastBackupAt(exportedAt);
-    setBackupMessage("Backup exported. Keep the JSON file somewhere you trust; it is the copy you can move to another device.");
+  };
+
+  const exportBackup = () => {
+    try {
+      const exportedAt = new Date().toISOString();
+      const backup = createAccountingBackup(store.data, exportedAt);
+      downloadJson(JSON.stringify(backup, null, 2), `cash-control-backup-${exportedAt.slice(0, 10)}.json`);
+      try { window.localStorage.setItem(LAST_BACKUP_KEY, exportedAt); } catch { /* Download is independent of storage. */ }
+      setLastBackupAt(exportedAt);
+      setBackupMessage("Backup exported. Keep the JSON file somewhere you trust.");
+    } catch {
+      setBackupMessage("Backup could not be exported. Review the amounts in your records and retry.");
+    }
   };
 
   const startPersonalRecords = () => {
@@ -107,6 +121,7 @@ export default function CashControlApp() {
     if (!file) return;
     if (file.size > 5_000_000) {
       setBackupMessage("That backup is larger than 5 MB and was not opened.");
+      if (importInput.current) importInput.current.value = "";
       return;
     }
     try {
@@ -117,10 +132,10 @@ export default function CashControlApp() {
         return;
       }
       if (!window.confirm("Import this backup and replace the records currently saved in this browser?")) return;
-      store.replaceAllData(result.data);
+      if (!store.replaceAllData(result.data)) return;
       setEditingTransaction(null);
       setActiveArea("home");
-      setBackupMessage("Backup imported successfully.");
+      setBackupMessage("Backup opened.");
     } catch {
       setBackupMessage("Import stopped: the selected file is not valid JSON.");
     } finally {
@@ -128,21 +143,72 @@ export default function CashControlApp() {
     }
   };
 
+  const conflictNotice = store.storageConflict && (
+    <div role="alert" className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+      <p>Another tab changed the saved records. Changes in this tab cannot overwrite them. Export any edits you want to keep before reloading.</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {store.data.profile?.onboardingComplete && <SecondaryButton type="button" onClick={exportBackup}>Export this tab’s records</SecondaryButton>}
+        <SecondaryButton type="button" onClick={() => window.location.reload()}>Reload saved records</SecondaryButton>
+      </div>
+    </div>
+  );
+  const backupPicker = (
+    <input
+      ref={importInput}
+      type="file"
+      accept="application/json,.json"
+      className="sr-only"
+      aria-label="Choose a Cash Control JSON backup"
+      onChange={(event) => void importBackup(event.target.files?.[0])}
+    />
+  );
+
   if (!store.data.profile?.onboardingComplete) {
     return (
-      <OnboardingFlow
-        onComplete={(data) => {
-          store.replaceAllData(data);
-          setActiveArea("home");
-        }}
-        onLoadSample={loadSampleData}
-      />
+      <>
+        {conflictNotice}
+        {backupPicker}
+        {(store.needsRecovery || store.storageMessage) && (
+          <section className="bg-[#f5f7fa] px-4 pt-8">
+            <div role="alert" className="mx-auto max-w-3xl rounded-2xl border border-amber-300 bg-amber-50 px-4 py-4 text-sm text-amber-950">
+              <p className="font-semibold">{store.needsRecovery ? "Your saved records need recovery" : "Browser storage is unavailable"}</p>
+              <p className="mt-1 leading-6">{store.storageMessage}</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {store.needsRecovery && (
+                  <>
+                    <SecondaryButton type="button" disabled={store.storageConflict} onClick={() => importInput.current?.click()}>Import a valid backup</SecondaryButton>
+                    <SecondaryButton type="button" onClick={() => {
+                      const raw = store.readRecoverySource();
+                      if (raw !== null) downloadJson(raw, "cash-control-recovery.json");
+                    }}>Download saved records</SecondaryButton>
+                    <DangerButton type="button" disabled={store.storageConflict} onClick={clearAllData}>Start over</DangerButton>
+                  </>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+        {backupMessage && (
+          <section className="bg-[#f5f7fa] px-4 pt-4">
+            <div role="status" className="mx-auto max-w-3xl rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-slate-700">{backupMessage}</div>
+          </section>
+        )}
+        {!store.needsRecovery && <OnboardingFlow
+          onComplete={(data) => {
+            store.replaceAllData(data);
+            setActiveArea("home");
+          }}
+          onLoadSample={loadSampleData}
+          onImportBackup={() => importInput.current?.click()}
+        />}
+      </>
     );
   }
 
   return (
     <section className="bg-[#f5f7fa] pb-16">
       <div className="mx-auto max-w-7xl px-4 pt-8 md:pt-10">
+        {conflictNotice}
         <div className="rounded-3xl border border-slate-200 bg-white p-3 shadow-sm md:p-4">
           <div className="flex items-center justify-between gap-3 px-2 py-2">
             <div>
@@ -169,14 +235,7 @@ export default function CashControlApp() {
               <SecondaryButton type="button" onClick={exportBackup}>Export backup</SecondaryButton>
               <SecondaryButton type="button" onClick={() => importInput.current?.click()}>Import backup</SecondaryButton>
               <SecondaryButton type="button" onClick={loadSampleData}>Load sample data</SecondaryButton>
-              <input
-                ref={importInput}
-                type="file"
-                accept="application/json,.json"
-                className="sr-only"
-                aria-label="Choose a Cash Control JSON backup"
-                onChange={(event) => void importBackup(event.target.files?.[0])}
-              />
+              {backupPicker}
               <DangerButton type="button" className="sm:ml-auto" onClick={clearAllData}>Clear all data</DangerButton>
             </div>
           </details>
@@ -200,6 +259,11 @@ export default function CashControlApp() {
             <button type="button" onClick={store.dismissStorageMessage} className="font-semibold underline underline-offset-4">Dismiss</button>
           </div>
         )}
+        {store.changeError && (
+          <div role="alert" className="mt-4 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900">
+            {store.changeError}
+          </div>
+        )}
 
         {backupMessage && (
           <div role="status" className="mt-4 flex items-start justify-between gap-4 rounded-2xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-slate-700">
@@ -221,11 +285,12 @@ export default function CashControlApp() {
               data={store.data}
               editingTransaction={editingTransaction}
               onSave={(transaction) => {
-                store.upsertTransaction(transaction);
+                if (!store.upsertTransaction(transaction)) return false;
                 if (editingTransaction) {
                   setEditingTransaction(null);
                   setActiveArea("activity");
                 }
+                return true;
               }}
               onCancelEdit={() => {
                 setEditingTransaction(null);
@@ -238,11 +303,11 @@ export default function CashControlApp() {
             <PlanPanel
               data={store.data}
               onSavePlan={store.saveMonthlyPlan}
+              saveStatus={store.saveStatus}
               onSaveObligation={store.upsertObligation}
               onDeleteObligation={store.deleteObligation}
               onSaveGoal={store.upsertGoal}
               onDeleteGoal={store.deleteGoal}
-              onSaveProfile={store.saveProfile}
             />
           )}
           {activeArea === "activity" && (

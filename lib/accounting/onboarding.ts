@@ -45,7 +45,8 @@ export function buildOnboardingData(values: OnboardingValues, today: string): Ac
   const categoryBudgets: Partial<Record<ExpenseCategory, number>> = {};
 
   if (rent > 0) categoryBudgets["rent-housing"] = rent;
-  if (amount(values.utilities) > 0) categoryBudgets.utilities = amount(values.utilities);
+  const utilities = values.utilitiesIncluded === "yes" ? 0 : amount(values.utilities);
+  if (utilities > 0) categoryBudgets.utilities = utilities;
   if (amount(values.groceries) > 0) categoryBudgets.groceries = amount(values.groceries);
   if (amount(values.diningOut) > 0) categoryBudgets["dining-out"] = amount(values.diningOut);
   if (amount(values.transportation) > 0) categoryBudgets["gas-transportation"] = amount(values.transportation);
@@ -55,6 +56,7 @@ export function buildOnboardingData(values: OnboardingValues, today: string): Ac
     version: 1,
     profile: {
       onboardingComplete: true,
+      guardrailReady: true,
       isSampleData: false,
       firstName: values.firstName.trim() || undefined,
       priorities: values.priorities,
@@ -77,6 +79,7 @@ export function buildOnboardingData(values: OnboardingValues, today: string): Ac
         type: "savings" as const,
         openingBalance: amount(values.savingsBalance),
         openingBalanceDate: today,
+        protectFromSpending: true,
       }] : []),
     ],
     liabilityAccounts: debtBalance > 0 ? [{
@@ -86,6 +89,7 @@ export function buildOnboardingData(values: OnboardingValues, today: string): Ac
       openingBalance: debtBalance,
       openingBalanceDate: today,
       minimumPayment: minimumPayment || undefined,
+      minimumPaymentStartMonth: minimumPayment > 0 ? month : undefined,
       dueDay: minimumPayment > 0 ? Math.min(31, Math.max(1, Number(values.debtDueDay) || 1)) : undefined,
     }] : [],
     mealPlanAccounts: values.mealPlanType !== "none" ? [{
@@ -95,7 +99,7 @@ export function buildOnboardingData(values: OnboardingValues, today: string): Ac
       openingBalance: amount(values.mealPlanBalance),
       openingBalanceDate: today,
       semesterCost: amount(values.mealPlanSemesterCost) || undefined,
-      swipesRemaining: values.mealPlanType === "swipes" ? amount(values.mealPlanSwipes) : undefined,
+      swipesRemaining: values.mealPlanType === "swipes" && values.mealPlanSwipes.trim() ? Number(values.mealPlanSwipes) : undefined,
     }] : [],
     transactions: [],
     obligations: rent > 0 ? [{
@@ -103,15 +107,17 @@ export function buildOnboardingData(values: OnboardingValues, today: string): Ac
       name: "Rent or housing",
       amount: rent,
       dueDay: Math.min(31, Math.max(1, Number(values.rentDueDay) || 1)),
+      firstMonth: month,
       category: "rent-housing",
     }] : [],
     monthlyPlans: [{
       month,
+      essentialsReviewed: amount(values.groceries) > 0 || amount(values.transportation) > 0,
       expectedIncome: amount(values.expectedIncome),
       categoryBudgets,
       categoryBudgetCadences: {
         ...(rent > 0 ? { "rent-housing": "monthly" as const } : {}),
-        ...(amount(values.utilities) > 0 ? { utilities: "monthly" as const } : {}),
+        ...(utilities > 0 ? { utilities: "monthly" as const } : {}),
         ...(amount(values.groceries) > 0 ? { groceries: "weekly" as const } : {}),
         ...(amount(values.diningOut) > 0 ? { "dining-out": "weekly" as const } : {}),
         ...(amount(values.transportation) > 0 ? { "gas-transportation": "weekly" as const } : {}),

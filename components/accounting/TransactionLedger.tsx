@@ -181,6 +181,12 @@ export default function TransactionLedger({
                     <td className="py-4 text-slate-600">{formatDate(transaction.date)}</td>
                     <td className="py-4 font-medium text-[#020b24]">
                       {transaction.description}
+                      {transaction.type === "expense" && transaction.billPayment && (
+                        <span className="mt-1 block text-xs font-normal text-slate-600">
+                          {data.obligations?.find((bill) => bill.id === transaction.billPayment?.obligationId)?.name}
+                          {" · "}{transaction.billPayment.month}
+                        </span>
+                      )}
                       {transaction.note && <span className="mt-1 block max-w-xs text-xs font-normal text-slate-500">{transaction.note}</span>}
                     </td>
                     <td className="py-4 text-slate-600">{TRANSACTION_TYPE_LABELS[transaction.type]}</td>

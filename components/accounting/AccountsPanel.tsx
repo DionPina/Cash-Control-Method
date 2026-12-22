@@ -36,6 +36,7 @@ import {
   DangerButton,
   EmptyState,
   Field,
+  MoneyTextInput,
   PrimaryButton,
   SecondaryButton,
   SectionCard,
@@ -46,11 +47,11 @@ import {
 
 type AccountsPanelProps = {
   data: AccountingData;
-  onSaveAsset: (account: AssetAccount) => void;
-  onSaveLiability: (account: LiabilityAccount) => void;
-  onDeleteAsset: (id: string) => void;
-  onDeleteLiability: (id: string) => void;
-  onSaveMealPlan: (account: MealPlanAccount) => void;
+  onSaveAsset: (account: AssetAccount) => boolean;
+  onSaveLiability: (account: LiabilityAccount) => boolean;
+  onDeleteAsset: (id: string) => boolean;
+  onDeleteLiability: (id: string) => boolean;
+  onSaveMealPlan: (account: MealPlanAccount) => boolean;
   onDeleteMealPlan: (id: string) => void;
 };
 
@@ -78,6 +79,13 @@ export default function AccountsPanel({
   };
 
   const requestAssetDelete = (account: AssetAccount) => {
+    const linkedGoals = (data.goals ?? []).filter((goal) => goal.assetAccountId === account.id);
+    if (linkedGoals.length > 0) {
+      setMessage(
+        `${account.name} cannot be deleted because ${linkedGoals.length === 1 ? "a savings goal uses" : `${linkedGoals.length} savings goals use`} it. Reassign or remove ${linkedGoals.length === 1 ? "the goal" : "those goals"} first.`,
+      );
+      return;
+    }
     if (assetAccountHasTransactions(account.id, data.transactions)) {
       setMessage(
         `${account.name} cannot be deleted because ledger transactions reference it. Edit or reassign those transactions first.`,
@@ -85,8 +93,7 @@ export default function AccountsPanel({
       return;
     }
     if (window.confirm(`Delete ${account.name}? This cannot be undone.`)) {
-      onDeleteAsset(account.id);
-      setMessage(`${account.name} was deleted.`);
+      if (onDeleteAsset(account.id)) setMessage(`${account.name} was deleted.`);
     }
   };
 
@@ -98,8 +105,7 @@ export default function AccountsPanel({
       return;
     }
     if (window.confirm(`Delete ${account.name}? This cannot be undone.`)) {
-      onDeleteLiability(account.id);
-      setMessage(`${account.name} was deleted.`);
+      if (onDeleteLiability(account.id)) setMessage(`${account.name} was deleted.`);
     }
   };
 
@@ -147,8 +153,8 @@ export default function AccountsPanel({
           transactions={data.transactions}
           onCancel={closeForm}
           onSave={(account) => {
-            onSaveAsset(account);
-            setMessage(`${account.name} was saved.`);
+            if (!onSaveAsset(account)) return;
+            setMessage(`${account.name} was updated in this tab.`);
             closeForm();
           }}
         />
@@ -159,13 +165,17 @@ export default function AccountsPanel({
           transactions={data.transactions}
           onCancel={closeForm}
           onSave={(account) => {
-            onSaveLiability(account);
-            setMessage(`${account.name} was saved.`);
+            if (!onSaveLiability(account)) return;
+            setMessage(`${account.name} was updated in this tab.`);
             closeForm();
           }}
         />
       )}
-      {formType === "meal-plan" && <MealPlanForm account={editingMealPlan} onCancel={closeForm} onSave={(account) => { onSaveMealPlan(account); setMessage(`${account.name} was saved.`); closeForm(); }} />}
+      {formType === "meal-plan" && <MealPlanForm account={editingMealPlan} onCancel={closeForm} onSave={(account) => {
+        if (!onSaveMealPlan(account)) return;
+        setMessage(`${account.name} was updated in this tab.`);
+        closeForm();
+      }} />}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <SectionCard>
@@ -273,12 +283,22 @@ function MealPlanForm({ account, onSave, onCancel }: { account: MealPlanAccount 
   const [openingBalance, setOpeningBalance] = useState(account ? String(account.openingBalance) : "");
   const [semesterCost, setSemesterCost] = useState(account?.semesterCost === undefined ? "" : String(account.semesterCost));
   const [swipes, setSwipes] = useState(account?.swipesRemaining === undefined ? "" : String(account.swipesRemaining));
+  const [error, setError] = useState("");
   const submit = () => {
     const balance = parseNonNegativeAmount(openingBalance);
-    if (!name.trim() || balance === null) return;
-    onSave({ id: account?.id ?? createId("meal-plan"), name: name.trim(), type, openingBalance: balance, openingBalanceDate: account?.openingBalanceDate ?? todayIso(), semesterCost: semesterCost.trim() ? parseNonNegativeAmount(semesterCost) ?? undefined : undefined, swipesRemaining: type === "swipes" && swipes.trim() ? parseNonNegativeAmount(swipes) ?? undefined : undefined });
+    const cost = parseNonNegativeAmount(semesterCost);
+    const swipesRemaining = type === "swipes" && swipes.trim() ? Number(swipes) : undefined;
+    if (!name.trim() || balance === null || cost === null) {
+      setError("Enter a plan name and correct any invalid amounts.");
+      return;
+    }
+    if (swipesRemaining !== undefined && (!/^\d+$/.test(swipes.trim()) || !Number.isSafeInteger(swipesRemaining))) {
+      setError("Enter a whole number for swipes remaining.");
+      return;
+    }
+    onSave({ id: account?.id ?? createId("meal-plan"), name: name.trim(), type, openingBalance: balance, openingBalanceDate: account?.openingBalanceDate ?? todayIso(), semesterCost: semesterCost.trim() ? cost : undefined, swipesRemaining });
   };
-  return <SectionCard><SectionHeading eyebrow={account ? "Edit meal plan" : "New meal plan"} title="Restricted food value" description="This balance stays separate from cash you can use anywhere." /><div className="mt-5 grid gap-4 md:grid-cols-2"><Field label="Plan name"><TextInput value={name} onChange={(event) => setName(event.target.value)} /></Field><Field label="Plan type"><SelectInput value={type} onChange={(event) => setType(event.target.value as MealPlanType)}><option value="declining-balance">Dining dollars / declining balance</option><option value="swipes">Fixed swipes</option><option value="unlimited">Unlimited</option></SelectInput></Field><Field label="Available restricted balance"><TextInput inputMode="decimal" value={openingBalance} onChange={(event) => setOpeningBalance(event.target.value)} placeholder="0.00" /></Field><Field label="Semester cost (optional)"><TextInput inputMode="decimal" value={semesterCost} onChange={(event) => setSemesterCost(event.target.value)} placeholder="0.00" /></Field>{type === "swipes" && <Field label="Swipes remaining"><TextInput inputMode="numeric" value={swipes} onChange={(event) => setSwipes(event.target.value)} placeholder="0" /></Field>}</div><div className="mt-5 flex gap-2"><PrimaryButton type="button" onClick={submit}>Save meal plan</PrimaryButton><SecondaryButton type="button" onClick={onCancel}>Cancel</SecondaryButton></div></SectionCard>;
+  return <SectionCard><SectionHeading eyebrow={account ? "Edit meal plan" : "New meal plan"} title="Restricted food value" description="This balance stays separate from cash you can use anywhere." /><div className="mt-5 grid gap-4 md:grid-cols-2"><Field label="Plan name"><TextInput value={name} onChange={(event) => setName(event.target.value)} /></Field><Field label="Plan type"><SelectInput value={type} onChange={(event) => setType(event.target.value as MealPlanType)}><option value="declining-balance">Dining dollars / declining balance</option><option value="swipes">Fixed swipes</option><option value="unlimited">Unlimited</option></SelectInput></Field><Field label="Available restricted balance"><MoneyTextInput value={openingBalance} onChange={setOpeningBalance} placeholder="0.00" /></Field><Field label="Semester cost (optional)"><MoneyTextInput value={semesterCost} onChange={setSemesterCost} placeholder="0.00" /></Field>{type === "swipes" && <Field label="Swipes remaining"><TextInput inputMode="numeric" value={swipes} onChange={(event) => setSwipes(event.target.value)} placeholder="0" /></Field>}</div>{error && <p role="alert" className="mt-3 text-sm text-rose-700">{error}</p>}<div className="mt-5 flex gap-2"><PrimaryButton type="button" onClick={submit}>Save meal plan</PrimaryButton><SecondaryButton type="button" onClick={onCancel}>Cancel</SecondaryButton></div></SectionCard>;
 }
 
 function AccountCard({
@@ -352,7 +372,7 @@ function AssetAccountForm({ account, transactions, onSave, onCancel }: { account
       <div className="mt-5 grid gap-4 md:grid-cols-2">
         <Field label="Account name"><TextInput value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Campus Checking" /></Field>
         <Field label="Account type"><SelectInput value={type} onChange={(event) => setType(event.target.value as AssetAccountType)}>{ASSET_ACCOUNT_TYPES.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</SelectInput></Field>
-        <Field label="Opening balance"><TextInput inputMode="decimal" value={openingBalance} onChange={(event) => setOpeningBalance(event.target.value)} placeholder="0.00" /></Field>
+        <Field label="Opening balance"><MoneyTextInput value={openingBalance} onChange={setOpeningBalance} placeholder="0.00" /></Field>
         <Field label="Opening balance date"><TextInput type="date" value={openingDate} onChange={(event) => setOpeningDate(event.target.value)} /></Field>
       </div>
       <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-2xl border border-sky-200 bg-sky-50 p-4">
@@ -385,8 +405,9 @@ function LiabilityAccountForm({ account, transactions, onSave, onCancel }: { acc
       openingBalance: parsedBalance ?? Number.NaN,
       openingBalanceDate: openingDate,
       interestRate: optionalNumber(interestRate),
-      minimumPayment: optionalNumber(minimumPayment),
+      minimumPayment: minimumPayment.trim() ? parseNonNegativeAmount(minimumPayment) ?? NaN : undefined,
       dueDay: optionalNumber(dueDay),
+      minimumPaymentStartMonth: account?.minimumPaymentStartMonth,
     };
     const nextErrors = validateLiabilityAccount(next, transactions);
     if (nextErrors.length) return setErrors(nextErrors);
@@ -399,10 +420,10 @@ function LiabilityAccountForm({ account, transactions, onSave, onCancel }: { acc
       <div className="mt-5 grid gap-4 md:grid-cols-2">
         <Field label="Liability name"><TextInput value={name} onChange={(event) => setName(event.target.value)} placeholder="e.g. Student Credit Card" /></Field>
         <Field label="Liability type"><SelectInput value={type} onChange={(event) => setType(event.target.value as LiabilityAccountType)}>{LIABILITY_ACCOUNT_TYPES.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</SelectInput></Field>
-        <Field label="Opening balance owed"><TextInput inputMode="decimal" value={openingBalance} onChange={(event) => setOpeningBalance(event.target.value)} placeholder="0.00" /></Field>
+        <Field label="Opening balance owed"><MoneyTextInput value={openingBalance} onChange={setOpeningBalance} placeholder="0.00" /></Field>
         <Field label="Opening balance date"><TextInput type="date" value={openingDate} onChange={(event) => setOpeningDate(event.target.value)} /></Field>
         <Field label="Interest rate (optional)" helper="Enter the annual percentage rate, such as 22.9."><TextInput inputMode="decimal" value={interestRate} onChange={(event) => setInterestRate(event.target.value)} placeholder="e.g. 22.9" /></Field>
-        <Field label="Minimum payment (optional)"><TextInput inputMode="decimal" value={minimumPayment} onChange={(event) => setMinimumPayment(event.target.value)} placeholder="e.g. 35" /></Field>
+        <Field label="Minimum payment (optional)"><MoneyTextInput value={minimumPayment} onChange={setMinimumPayment} placeholder="e.g. 35" /></Field>
         <Field label="Due day (optional)" helper="A number from 1 to 31."><TextInput inputMode="numeric" value={dueDay} onChange={(event) => setDueDay(event.target.value)} placeholder="e.g. 18" /></Field>
       </div>
       <FormErrors errors={errors} />

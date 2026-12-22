@@ -1,7 +1,8 @@
 "use client";
 
 import { EXPENSE_CATEGORIES, getLabel } from "@/lib/accounting/constants";
-import { formatDate, todayIso } from "@/lib/accounting/dates";
+import { endOfMonth, formatDate, shiftMonth, todayIso } from "@/lib/accounting/dates";
+import { billOccurrences } from "@/lib/accounting/obligations";
 import { currentFinancialPosition, sortTransactionsNewestFirst } from "@/lib/accounting/engine";
 import { formatCurrency } from "@/lib/accounting/format";
 import { budgetVariances, calculatePlanProgress, calculateSafeToSpend, planForMonth } from "@/lib/accounting/planning";
@@ -31,8 +32,10 @@ export default function Dashboard({ data, onNavigate }: DashboardProps) {
   const hasPlan = safe.isCalculated;
   const name = data.profile?.firstName ? `, ${data.profile.firstName}` : "";
   const topWeekly = weekly.expenseBreakdown.slice(0, 4);
-  const upcoming = upcomingObligations(data, today).slice(0, 4);
-  const insight = buildInsight({ available: progress.availableAfterPlan, pending: pending.length, uncategorized: uncategorized.length, topCategory: topWeekly[0]?.category, topAmount: topWeekly[0]?.amount, hasPlan });
+  const upcoming = billOccurrences(data, today, endOfMonth(shiftMonth(today, 1)))
+    .filter((bill) => bill.remaining > 0).slice(0, 4);
+  const overBudget = variances.filter((item) => item.remaining < 0).length;
+  const insight = buildInsight({ available: progress.availableAfterPlan, pending: pending.length, uncategorized: uncategorized.length, overBudget, topCategory: topWeekly[0]?.category, topAmount: topWeekly[0]?.amount, hasPlan });
 
   return (
     <div className="space-y-6">
@@ -47,14 +50,16 @@ export default function Dashboard({ data, onNavigate }: DashboardProps) {
             ) : (
               <div className="mt-3"><p className="text-4xl font-semibold tracking-tight text-white sm:text-5xl">{formatCurrency(safe.cashNow)}</p><p className="mt-2 text-lg font-semibold text-amber-300">Safe to spend: Not yet calculated</p></div>
             )}
-            <p className="mt-3 max-w-xl text-sm leading-6 text-slate-300">{safe.isCalculated ? <>This guardrail starts with cash today and removes protected balances, known bills, planned needs, pending cash activity, unfinished savings, and your cushion. {safe.usesNextIncomeDate ? "It stops at your next expected income date." : "Add a future income date to use a before-payday horizon."}</> : "Cash on hand is not automatically safe to spend. Add expected income, bills, everyday needs, savings, and a cushion before relying on this guardrail."}</p>
+            <p className="mt-3 max-w-xl text-sm leading-6 text-slate-300">{safe.isCalculated ? <>This guardrail starts with cash today and removes protected balances, goal reserves held elsewhere, card-payment reserves, existing-debt payments, obligations, planned needs, pending cash activity, unfinished savings, and your cushion. {safe.usesNextIncomeDate ? "It covers recorded needs through the next income date without adding the expected income." : "Add a future income date to use a before-payday horizon."}</> : safe.incompleteReason}</p>
             <button type="button" onClick={() => onNavigate("plan")} className="mt-4 text-sm font-semibold text-sky-300 underline decoration-sky-500 underline-offset-4">{safe.isCalculated ? "See how this was calculated" : "Build the plan to calculate it"}</button>
           </div>
           <dl className="grid grid-cols-2 gap-3">
             <DarkMetric label="Cash today" value={safe.cashNow} />
-            <DarkMetric label="Protected / reserved" value={safe.protectedCash} />
+            <DarkMetric label="Protected + goals" value={safe.protectedCash} />
+            <DarkMetric label="Card reserve" value={safe.cardPaymentReserve} />
             <DarkMetric label="Bills + planned needs" value={safe.upcomingRequiredPayments + safe.plannedNeedsRemaining} />
             <DarkMetric label="Pending cash out" value={safe.pendingCashOutflows} />
+            <DarkMetric label="Debt plan" value={safe.existingDebtPaymentReserve} />
             <DarkMetric label="Savings + cushion" value={safe.savingsRemaining + safe.safetyBuffer} />
           </dl>
         </div>
@@ -108,7 +113,15 @@ export default function Dashboard({ data, onNavigate }: DashboardProps) {
       <div className="grid gap-6 lg:grid-cols-2">
         <SectionCard>
           <SectionHeading eyebrow="Coming up" title="Bills and required payments" action={<SecondaryButton type="button" onClick={() => onNavigate("plan")}>Manage plan</SecondaryButton>} />
-          {upcoming.length === 0 ? <div className="mt-5"><EmptyState title="Nothing added yet" description="Add required payments to keep their amounts and due dates visible." /></div> : <div className="mt-5 space-y-2">{upcoming.map((item) => <div key={item.id} className="flex items-center justify-between rounded-xl bg-white px-4 py-3 text-sm"><div><p className="font-medium text-[#020b24]">{item.name}</p><p className="text-xs text-slate-500">Due {item.dateLabel}</p></div><span className="font-semibold text-[#020b24]">{formatCurrency(item.amount)}</span></div>)}</div>}
+          {upcoming.length === 0 ? <div className="mt-5"><EmptyState title="No unpaid bills in view" description="Add required payments to keep their amounts and due dates visible." /></div> : <div className="mt-5 space-y-2">{upcoming.map((bill) => (
+            <div key={bill.key} className="flex items-center justify-between rounded-xl bg-white px-4 py-3 text-sm">
+              <div>
+                <p className="font-medium text-[#020b24]">{bill.obligation.name}</p>
+                <p className="text-xs text-slate-500">{bill.dueDate < today ? "Overdue" : "Due"} {formatDate(bill.dueDate)}{bill.pending > 0 ? ` · ${formatCurrency(bill.pending)} pending` : ""}</p>
+              </div>
+              <span className="font-semibold text-[#020b24]">{formatCurrency(bill.remaining)}</span>
+            </div>
+          ))}</div>}
         </SectionCard>
 
         <SectionCard>
@@ -127,19 +140,11 @@ function PositionList({ title, empty, items }: { title: string; empty: string; i
 function SetupItem({ label, complete }: { label: string; complete: boolean }) { return <div className="flex items-center gap-3 rounded-xl bg-white px-4 py-3 text-sm"><span aria-hidden="true" className={`flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold ${complete ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-800"}`}>{complete ? "✓" : "·"}</span><span className="font-medium text-[#020b24]">{label}</span></div>; }
 function AttentionRow({ label, value, action }: { label: string; value: number; action: () => void }) { return <button type="button" onClick={action} className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 text-left text-sm transition hover:border-sky-300"><span className="text-slate-600">{label}</span><span className={`font-semibold ${value > 0 ? "text-amber-800" : "text-[#020b24]"}`}>{value}</span></button>; }
 
-function buildInsight({ available, pending, uncategorized, topCategory, topAmount, hasPlan }: { available: number; pending: number; uncategorized: number; topCategory?: ExpenseCategory; topAmount?: number; hasPlan: boolean }): string {
+function buildInsight({ available, pending, uncategorized, overBudget, topCategory, topAmount, hasPlan }: { available: number; pending: number; uncategorized: number; overBudget: number; topCategory?: ExpenseCategory; topAmount?: number; hasPlan: boolean }): string {
   if (!hasPlan) return "Build your first monthly plan so Cash Control can show what is available after upcoming needs.";
-  if (pending + uncategorized > 0) return `Review ${pending + uncategorized} item${pending + uncategorized === 1 ? "" : "s"} before relying on this week’s totals.`;
+  const actionable = pending + uncategorized + overBudget;
+  if (actionable > 0) return `${actionable} actionable item${actionable === 1 ? "" : "s"}: ${pending} pending, ${uncategorized} uncategorized, and ${overBudget} over plan.`;
   if (available < 0) return "Your current plan assigns more money than is available. Open the plan to adjust the timing or amounts.";
   if (topCategory && topAmount) return `${getLabel(EXPENSE_CATEGORIES, topCategory)} is your largest spending area this week at ${formatCurrency(topAmount)}.`;
   return "Your records are up to date. Keep recording activity so the next weekly check-in stays useful.";
-}
-
-function upcomingObligations(data: AccountingData, today: string) {
-  const now = new Date(`${today}T12:00:00`);
-  return (data.obligations ?? []).map((item) => {
-    let due = new Date(now.getFullYear(), now.getMonth(), Math.min(item.dueDay, new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()), 12);
-    if (due < now) due = new Date(now.getFullYear(), now.getMonth() + 1, Math.min(item.dueDay, new Date(now.getFullYear(), now.getMonth() + 2, 0).getDate()), 12);
-    return { ...item, dueTime: due.getTime(), dateLabel: due.toLocaleDateString("en-US", { month: "short", day: "numeric" }) };
-  }).sort((a, b) => a.dueTime - b.dueTime);
 }

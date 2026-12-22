@@ -77,6 +77,7 @@ export type LiabilityAccount = {
   interestRate?: number;
   minimumPayment?: number;
   dueDay?: number;
+  minimumPaymentStartMonth?: string;
 };
 
 export type MealPlanAccount = {
@@ -112,6 +113,7 @@ export type ExpenseTransaction = BaseTransaction & {
   paymentAccountType: "asset" | "liability";
   paymentAccountId: string;
   category: ExpenseCategory;
+  billPayment?: { obligationId: string; month: string };
 };
 
 export type BorrowingTransaction = BaseTransaction & {
@@ -126,6 +128,8 @@ export type DebtPaymentTransaction = BaseTransaction & {
   liabilityAccountId: string;
   principalAmount: number;
   interestAmount: number;
+  /** Principal applied to purchases recorded after the account was opened. The remainder pays existing debt. */
+  purchasePrincipalAmount?: number;
 };
 
 export type TransferTransaction = BaseTransaction & {
@@ -178,6 +182,8 @@ export type StudentPriority =
 
 export type StudentProfile = {
   onboardingComplete: boolean;
+  /** True after the student has explicitly reviewed and saved the inputs behind safe-to-spend. */
+  guardrailReady?: boolean;
   isSampleData?: boolean;
   firstName?: string;
   priorities: StudentPriority[];
@@ -193,10 +199,12 @@ export type Obligation = {
   amount: number;
   dueDay: number;
   category: ExpenseCategory;
+  firstMonth?: string;
 };
 
 export type MonthlyPlan = {
   month: string;
+  essentialsReviewed?: boolean;
   expectedIncome: number;
   categoryBudgets: Partial<Record<ExpenseCategory, number>>;
   categoryBudgetCadences?: Partial<Record<ExpenseCategory, BudgetCadence>>;
@@ -212,6 +220,8 @@ export type SavingsGoal = {
   currentAmount: number;
   targetDate?: string;
   monthlyContribution: number;
+  /** The cash account that actually holds this reserved money. */
+  assetAccountId?: string;
 };
 
 export type AccountBalance = {

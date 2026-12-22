@@ -15,6 +15,7 @@ import type {
 
 import {
   Field,
+  MoneyTextInput,
   PrimaryButton,
   SecondaryButton,
   SelectInput,
@@ -99,9 +100,11 @@ const initialValues: SetupValues = {
 export default function OnboardingFlow({
   onComplete,
   onLoadSample,
+  onImportBackup,
 }: {
   onComplete: (data: AccountingData) => void;
   onLoadSample: () => void;
+  onImportBackup: () => void;
 }) {
   const [step, setStep] = useState(0);
   const [values, setValues] = useState(initialValues);
@@ -115,7 +118,7 @@ export default function OnboardingFlow({
   const amount = (value: string) => parseNonNegativeAmount(value) ?? 0;
   const expensePlan =
     amount(values.rent) +
-    amount(values.utilities) +
+    (values.utilitiesIncluded === "yes" ? 0 : amount(values.utilities)) +
     budgetAmountForMonth(amount(values.groceries), "weekly") +
     budgetAmountForMonth(amount(values.diningOut), "weekly") +
     budgetAmountForMonth(amount(values.transportation), "weekly") +
@@ -126,8 +129,27 @@ export default function OnboardingFlow({
       setError("Choose at least one area you want Cash Control to help with.");
       return;
     }
-    if (step === 2 && parseNonNegativeAmount(values.checkingBalance) === null) {
+    if (step === 2 && !values.checkingBalance.trim()) {
       setError("Enter the amount currently available in your main account.");
+      return;
+    }
+    const stepAmounts: Partial<Record<number, string[]>> = {
+      2: [values.checkingBalance, values.savingsBalance],
+      3: [values.expectedIncome],
+      4: [
+        values.rent, values.utilitiesIncluded === "yes" ? "" : values.utilities,
+        values.groceries, values.diningOut, values.transportation, values.otherSpending,
+        values.plannedSavings, values.safetyBuffer,
+        ...(values.mealPlanType === "none" ? [] : [values.mealPlanBalance, values.mealPlanSemesterCost]),
+      ],
+    };
+    if (stepAmounts[step]?.some((raw) => parseNonNegativeAmount(raw) === null)) {
+      setError("Check the amounts marked above before continuing.");
+      return;
+    }
+    if (step === 4 && values.mealPlanType === "swipes" && values.mealPlanSwipes.trim() &&
+      (!/^\d+$/.test(values.mealPlanSwipes.trim()) || !Number.isSafeInteger(Number(values.mealPlanSwipes)))) {
+      setError("Enter a whole number for swipes remaining.");
       return;
     }
     if (step === 3 && amount(values.expectedIncome) > 0 && (!values.incomeSource.trim() || !values.nextIncomeDate)) {
@@ -138,6 +160,10 @@ export default function OnboardingFlow({
   };
 
   const finish = () => {
+    if ([values.debtBalance, values.minimumPayment].some((raw) => parseNonNegativeAmount(raw) === null)) {
+      setError("Check the amounts marked above before continuing.");
+      return;
+    }
     const protectionPlan = expensePlan + amount(values.minimumPayment) + amount(values.plannedSavings) + amount(values.safetyBuffer);
     if (protectionPlan <= 0) {
       setError("Add at least one bill, everyday spending amount, debt payment, savings amount, or cash cushion so safe-to-spend has something to protect.");
@@ -176,6 +202,7 @@ export default function OnboardingFlow({
               <div className="mt-8 flex flex-wrap justify-center gap-3">
                 <PrimaryButton type="button" onClick={() => setStep(1)}>Get started</PrimaryButton>
                 <SecondaryButton type="button" onClick={onLoadSample}>Explore with sample data</SecondaryButton>
+                <SecondaryButton type="button" onClick={onImportBackup}>Import backup</SecondaryButton>
               </div>
             </div>
           )}
@@ -201,8 +228,8 @@ export default function OnboardingFlow({
             <SetupStep title="What money do you have today?" description="This becomes your starting point. You can add more accounts later.">
               <div className="grid gap-5 sm:grid-cols-2">
                 <Field label="Main account name"><TextInput value={values.checkingName} onChange={(event) => update("checkingName", event.target.value)} /></Field>
-                <Field label="Available balance"><TextInput inputMode="decimal" value={values.checkingBalance} onChange={(event) => update("checkingBalance", event.target.value)} placeholder="0.00" /></Field>
-                <Field label="Savings balance (optional)" helper="Leave blank if you do not want to add savings yet."><TextInput inputMode="decimal" value={values.savingsBalance} onChange={(event) => update("savingsBalance", event.target.value)} placeholder="0.00" /></Field>
+                <Field label="Available balance"><MoneyTextInput value={values.checkingBalance} onChange={(raw) => update("checkingBalance", raw)} /></Field>
+                <Field label="Savings balance (optional)" helper="Leave blank if you do not want to add savings yet."><MoneyTextInput value={values.savingsBalance} onChange={(raw) => update("savingsBalance", raw)} /></Field>
               </div>
             </SetupStep>
           )}
@@ -211,7 +238,7 @@ export default function OnboardingFlow({
             <SetupStep title="What money do you expect next?" description="A reasonable estimate is enough. Expected money stays separate from money already received.">
               <div className="grid gap-5 sm:grid-cols-2">
                 <Field label="Source"><TextInput value={values.incomeSource} onChange={(event) => update("incomeSource", event.target.value)} placeholder="Job, scholarship, support…" /></Field>
-                <Field label="Expected amount"><TextInput inputMode="decimal" value={values.expectedIncome} onChange={(event) => update("expectedIncome", event.target.value)} placeholder="0.00" /></Field>
+                <Field label="Expected amount"><MoneyTextInput value={values.expectedIncome} onChange={(raw) => update("expectedIncome", raw)} /></Field>
                 <Field label="Expected date"><TextInput type="date" value={values.nextIncomeDate} onChange={(event) => update("nextIncomeDate", event.target.value)} /></Field>
               </div>
             </SetupStep>
@@ -223,10 +250,10 @@ export default function OnboardingFlow({
                 <h3 className="font-semibold text-[#020b24]">Housing</h3>
                 <div className="mt-4 grid gap-5 sm:grid-cols-2">
                 <Field label="Where do you live?"><SelectInput value={values.housingSituation} onChange={(event) => update("housingSituation", event.target.value)}><option value="dorm">Campus dorm</option><option value="off-campus">Apartment or house</option><option value="with-family">With family</option><option value="other">Other</option></SelectInput></Field>
-                <Field label={values.housingSituation === "dorm" ? "Monthly housing amount (if paid separately)" : "Monthly rent or housing"}><TextInput inputMode="decimal" value={values.rent} onChange={(event) => update("rent", event.target.value)} placeholder="0.00" /></Field>
+                <Field label={values.housingSituation === "dorm" ? "Monthly housing amount (if paid separately)" : "Monthly rent or housing"}><MoneyTextInput value={values.rent} onChange={(raw) => update("rent", raw)} /></Field>
                 <Field label="Rent due day"><SelectInput value={values.rentDueDay} onChange={(event) => update("rentDueDay", event.target.value)}>{Array.from({ length: 31 }, (_, index) => <option key={index + 1} value={index + 1}>Day {index + 1}</option>)}</SelectInput></Field>
                 <Field label="Are utilities included?"><SelectInput value={values.utilitiesIncluded} onChange={(event) => update("utilitiesIncluded", event.target.value)}><option value="yes">Yes, included</option><option value="no">No, I pay them</option><option value="some">Some are included</option></SelectInput></Field>
-                {values.utilitiesIncluded !== "yes" && <Field label="Usual utilities per month" helper="Electricity, water, internet, or other shared utilities."><TextInput inputMode="decimal" value={values.utilities} onChange={(event) => update("utilities", event.target.value)} placeholder="0.00" /></Field>}
+                {values.utilitiesIncluded !== "yes" && <Field label="Usual utilities per month" helper="Electricity, water, internet, or other shared utilities."><MoneyTextInput value={values.utilities} onChange={(raw) => update("utilities", raw)} /></Field>}
                 </div>
               </div>
 
@@ -235,19 +262,19 @@ export default function OnboardingFlow({
                 <div className="mt-4 grid gap-5 sm:grid-cols-2">
                   <Field label="Do you have a meal plan?"><SelectInput value={values.mealPlanType} onChange={(event) => update("mealPlanType", event.target.value)}><option value="none">No meal plan</option><option value="declining-balance">Dining dollars / declining balance</option><option value="swipes">Fixed number of swipes</option><option value="unlimited">Unlimited plan</option></SelectInput></Field>
                   {values.mealPlanType !== "none" && <Field label="Meal-plan name"><TextInput value={values.mealPlanName} onChange={(event) => update("mealPlanName", event.target.value)} /></Field>}
-                  {values.mealPlanType !== "none" && <Field label="Restricted balance available now" helper="This is food value, not spendable cash."><TextInput inputMode="decimal" value={values.mealPlanBalance} onChange={(event) => update("mealPlanBalance", event.target.value)} placeholder="0.00" /></Field>}
-                  {values.mealPlanType !== "none" && <Field label="Semester cost (optional)"><TextInput inputMode="decimal" value={values.mealPlanSemesterCost} onChange={(event) => update("mealPlanSemesterCost", event.target.value)} placeholder="0.00" /></Field>}
+                  {values.mealPlanType !== "none" && <Field label="Restricted balance available now" helper="This is food value, not spendable cash."><MoneyTextInput value={values.mealPlanBalance} onChange={(raw) => update("mealPlanBalance", raw)} /></Field>}
+                  {values.mealPlanType !== "none" && <Field label="Semester cost (optional)"><MoneyTextInput value={values.mealPlanSemesterCost} onChange={(raw) => update("mealPlanSemesterCost", raw)} /></Field>}
                   {values.mealPlanType === "swipes" && <Field label="Swipes remaining"><TextInput inputMode="numeric" value={values.mealPlanSwipes} onChange={(event) => update("mealPlanSwipes", event.target.value)} placeholder="0" /></Field>}
-                  <Field label="Groceries per week"><TextInput inputMode="decimal" value={values.groceries} onChange={(event) => update("groceries", event.target.value)} placeholder="0.00" /></Field>
-                  <Field label="Dining out per week"><TextInput inputMode="decimal" value={values.diningOut} onChange={(event) => update("diningOut", event.target.value)} placeholder="0.00" /></Field>
+                  <Field label="Groceries per week"><MoneyTextInput value={values.groceries} onChange={(raw) => update("groceries", raw)} /></Field>
+                  <Field label="Dining out per week"><MoneyTextInput value={values.diningOut} onChange={(raw) => update("diningOut", raw)} /></Field>
                 </div>
               </div>
 
               <div className="mt-5 grid gap-5 sm:grid-cols-2">
-                <Field label="Transportation per week"><TextInput inputMode="decimal" value={values.transportation} onChange={(event) => update("transportation", event.target.value)} placeholder="0.00" /></Field>
-                <Field label="Other flexible spending per week"><TextInput inputMode="decimal" value={values.otherSpending} onChange={(event) => update("otherSpending", event.target.value)} placeholder="0.00" /></Field>
-                <Field label="Savings per month" helper="An amount you want the plan to protect before spending."><TextInput inputMode="decimal" value={values.plannedSavings} onChange={(event) => update("plannedSavings", event.target.value)} placeholder="0.00" /></Field>
-                <Field label="Cash cushion" helper="Money you prefer to leave available."><TextInput inputMode="decimal" value={values.safetyBuffer} onChange={(event) => update("safetyBuffer", event.target.value)} placeholder="0.00" /></Field>
+                <Field label="Transportation per week"><MoneyTextInput value={values.transportation} onChange={(raw) => update("transportation", raw)} /></Field>
+                <Field label="Other flexible spending per week"><MoneyTextInput value={values.otherSpending} onChange={(raw) => update("otherSpending", raw)} /></Field>
+                <Field label="Savings per month" helper="An amount you want the plan to protect before spending."><MoneyTextInput value={values.plannedSavings} onChange={(raw) => update("plannedSavings", raw)} /></Field>
+                <Field label="Cash cushion" helper="Money you prefer to leave available."><MoneyTextInput value={values.safetyBuffer} onChange={(raw) => update("safetyBuffer", raw)} /></Field>
               </div>
             </SetupStep>
           )}
@@ -256,8 +283,8 @@ export default function OnboardingFlow({
             <SetupStep title="Review your starting picture" description="Add money you owe if it belongs in your starting picture, then confirm everything below.">
               <div className="grid gap-5 sm:grid-cols-2">
                 <Field label="Debt name (optional)"><TextInput value={values.debtName} onChange={(event) => update("debtName", event.target.value)} placeholder="Credit card or loan" /></Field>
-                <Field label="Amount owed"><TextInput inputMode="decimal" value={values.debtBalance} onChange={(event) => update("debtBalance", event.target.value)} placeholder="0.00" /></Field>
-                <Field label="Minimum payment"><TextInput inputMode="decimal" value={values.minimumPayment} onChange={(event) => update("minimumPayment", event.target.value)} placeholder="0.00" /></Field>
+                <Field label="Amount owed"><MoneyTextInput value={values.debtBalance} onChange={(raw) => update("debtBalance", raw)} /></Field>
+                <Field label="Minimum payment"><MoneyTextInput value={values.minimumPayment} onChange={(raw) => update("minimumPayment", raw)} /></Field>
                 <Field label="Payment due day"><SelectInput value={values.debtDueDay} onChange={(event) => update("debtDueDay", event.target.value)}>{Array.from({ length: 31 }, (_, index) => <option key={index + 1} value={index + 1}>Day {index + 1}</option>)}</SelectInput></Field>
               </div>
               <dl className="mt-7 grid gap-3 sm:grid-cols-2">

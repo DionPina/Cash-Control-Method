@@ -4,17 +4,24 @@ import {
   INCOME_CATEGORIES,
   LIABILITY_ACCOUNT_TYPES,
 } from "./constants.ts";
-import { isValidIsoDate } from "./dates.ts";
+import { isValidIsoDate, todayIso } from "./dates.ts";
+import { isMoneyAmount, MAX_MONEY_CENTS, toCents } from "./format.ts";
+import { isBillMonth } from "./obligations.ts";
 import type { AccountingData, StudentProfile, Transaction } from "./types.ts";
+import {
+  validateAssetAccount,
+  validateLiabilityAccount,
+  validateTransaction,
+} from "./validation.ts";
 
 export const BACKUP_FORMAT = "cash-control-backup";
-export const CURRENT_SCHEMA_VERSION = 1;
+export const CURRENT_SCHEMA_VERSION = 2;
 
 type BackupEnvelope = {
   format: typeof BACKUP_FORMAT;
   schemaVersion: number;
   exportedAt: string;
-  data: AccountingData;
+  data: ReturnType<typeof encodeAccountingData>;
 };
 
 export type DataParseResult =
@@ -22,13 +29,16 @@ export type DataParseResult =
   | { ok: false; error: string };
 
 export function createAccountingBackup(data: AccountingData, exportedAt = new Date().toISOString()): BackupEnvelope {
-  return { format: BACKUP_FORMAT, schemaVersion: CURRENT_SCHEMA_VERSION, exportedAt, data };
+  return { format: BACKUP_FORMAT, schemaVersion: CURRENT_SCHEMA_VERSION, exportedAt, data: encodeAccountingData(data) };
 }
 
 export function parseAccountingBackup(value: unknown): DataParseResult {
   if (isRecord(value) && value.format === BACKUP_FORMAT) {
-    if (value.schemaVersion !== CURRENT_SCHEMA_VERSION) {
+    if (value.schemaVersion !== 1 && value.schemaVersion !== CURRENT_SCHEMA_VERSION) {
       return { ok: false, error: `This backup uses unsupported schema version ${String(value.schemaVersion)}.` };
+    }
+    if (!isRecord(value.data) || value.data.version !== value.schemaVersion) {
+      return { ok: false, error: "The backup header and data version do not match." };
     }
     return migrateAndValidate(value.data);
   }
@@ -37,10 +47,60 @@ export function parseAccountingBackup(value: unknown): DataParseResult {
 
 /** All stored and imported records pass through this explicit migration boundary. */
 export function migrateAndValidate(value: unknown): DataParseResult {
-  if (!isRecord(value) || value.version !== 1) {
+  if (!isRecord(value) || (value.version !== 1 && value.version !== CURRENT_SCHEMA_VERSION)) {
     return { ok: false, error: "The file is not recognized as Cash Control data." };
   }
+  return validateDollarData(value.version === 1 ? value : {
+    ...mapMoneyFields(value, (cents) =>
+      Number.isSafeInteger(cents) && cents >= 0 && cents <= MAX_MONEY_CENTS ? cents / 100 : NaN),
+    version: 1,
+  });
+}
 
+export function encodeAccountingData(data: AccountingData) {
+  const fields: Record<string, unknown> = { ...data };
+  delete fields.revision;
+  return {
+    ...mapMoneyFields(fields, (dollars) => {
+      if (!isMoneyAmount(dollars)) throw new Error("A monetary amount cannot be stored as cents.");
+      return toCents(dollars);
+    }),
+    version: CURRENT_SCHEMA_VERSION,
+  };
+}
+
+// Version 2 stores integer cents. Forms and the existing accounting APIs use dollars.
+function mapMoneyFields(data: Record<string, unknown>, convert: (amount: number) => number) {
+  const money = (value: unknown) => typeof value === "number" ? convert(value) : value;
+  const fields = (record: unknown, names: string[]) => {
+    if (!isRecord(record)) return record;
+    const mapped = { ...record };
+    for (const name of names) if (name in record) mapped[name] = money(record[name]);
+    return mapped;
+  };
+  const list = (key: string, names: string[]) => Array.isArray(data[key])
+    ? data[key].map((record: unknown) => fields(record, names))
+    : data[key];
+  const plans = list("monthlyPlans", ["expectedIncome", "plannedDebtPayment", "plannedSavings", "safetyBuffer"]);
+  return {
+    ...data,
+    profile: fields(data.profile, ["nextIncomeAmount"]),
+    assetAccounts: list("assetAccounts", ["openingBalance"]),
+    liabilityAccounts: list("liabilityAccounts", ["openingBalance", "minimumPayment"]),
+    mealPlanAccounts: list("mealPlanAccounts", ["openingBalance", "semesterCost"]),
+    transactions: list("transactions", ["amount", "principalAmount", "interestAmount", "purchasePrincipalAmount"]),
+    obligations: list("obligations", ["amount"]),
+    goals: list("goals", ["targetAmount", "currentAmount", "monthlyContribution"]),
+    monthlyPlans: Array.isArray(plans) ? plans.map((plan: unknown) => {
+      if (!isRecord(plan) || !isRecord(plan.categoryBudgets)) return plan;
+      return { ...plan, categoryBudgets: Object.fromEntries(
+        Object.entries(plan.categoryBudgets).map(([key, amount]) => [key, money(amount)]),
+      ) };
+    }) : plans,
+  };
+}
+
+function validateDollarData(value: Record<string, unknown>): DataParseResult {
   const errors: string[] = [];
   const assetAccounts = arrayOrError(value.assetAccounts, "cash accounts", errors);
   const liabilityAccounts = arrayOrError(value.liabilityAccounts, "liability accounts", errors);
@@ -52,15 +112,16 @@ export function migrateAndValidate(value: unknown): DataParseResult {
 
   assetAccounts.forEach((item, index) => {
     if (!isRecord(item) || !isText(item.id) || !isText(item.name) ||
-      !hasValue(ASSET_ACCOUNT_TYPES, item.type) || !isNonNegative(item.openingBalance) ||
+      !hasValue(ASSET_ACCOUNT_TYPES, item.type) || !isMoney(item.openingBalance) ||
       !isDate(item.openingBalanceDate) ||
       !(item.protectFromSpending === undefined || typeof item.protectFromSpending === "boolean")) errors.push(`Cash account ${index + 1} is invalid.`);
   });
   liabilityAccounts.forEach((item, index) => {
     if (!isRecord(item) || !isText(item.id) || !isText(item.name) ||
-      !hasValue(LIABILITY_ACCOUNT_TYPES, item.type) || !isNonNegative(item.openingBalance) ||
-      !isDate(item.openingBalanceDate) || !isOptionalNonNegative(item.interestRate) ||
-      !isOptionalNonNegative(item.minimumPayment) || !isOptionalDueDay(item.dueDay)) {
+      !hasValue(LIABILITY_ACCOUNT_TYPES, item.type) || !isMoney(item.openingBalance) ||
+      !isDate(item.openingBalanceDate) || !isOptionalNonNegativeNumber(item.interestRate) ||
+      !isOptionalMoney(item.minimumPayment) || !isOptionalDueDay(item.dueDay) ||
+      !(item.minimumPaymentStartMonth === undefined || isBillMonth(item.minimumPaymentStartMonth))) {
       errors.push(`Liability account ${index + 1} is invalid.`);
     }
   });
@@ -70,37 +131,61 @@ export function migrateAndValidate(value: unknown): DataParseResult {
   mealPlanAccounts.forEach((item, index) => {
     if (!isRecord(item) || !isText(item.id) || !isText(item.name) ||
       !["declining-balance", "swipes", "unlimited"].includes(String(item.type)) ||
-      !isNonNegative(item.openingBalance) || !isDate(item.openingBalanceDate) ||
-      !isOptionalNonNegative(item.semesterCost) || !isOptionalNonNegative(item.swipesRemaining)) errors.push(`Meal plan ${index + 1} is invalid.`);
+      !isMoney(item.openingBalance) || !isDate(item.openingBalanceDate) ||
+      !isOptionalMoney(item.semesterCost) || !isOptionalWholeNumber(item.swipesRemaining)) errors.push(`Meal plan ${index + 1} is invalid.`);
   });
   const mealPlanIds = new Set(mealPlanAccounts.filter(isRecord).map((item) => item.id));
   transactions.forEach((item, index) => {
     if (!isTransaction(item, assetIds, liabilityIds, mealPlanIds)) errors.push(`Transaction ${index + 1} is invalid.`);
   });
   obligations.forEach((item, index) => {
-    if (!isRecord(item) || !isText(item.id) || !isText(item.name) || !isPositive(item.amount) ||
-      !isDueDay(item.dueDay) || !hasValue(EXPENSE_CATEGORIES, item.category)) {
+    if (!isRecord(item) || !isText(item.id) || !isText(item.name) || !isPositiveMoney(item.amount) ||
+      !isDueDay(item.dueDay) || !hasValue(EXPENSE_CATEGORIES, item.category) ||
+      !(item.firstMonth === undefined || isBillMonth(item.firstMonth))) {
       errors.push(`Required payment ${index + 1} is invalid.`);
     }
   });
   monthlyPlans.forEach((item, index) => {
-    if (!isRecord(item) || !/^\d{4}-\d{2}$/.test(String(item.month)) ||
-      !isNonNegative(item.expectedIncome) || !isRecord(item.categoryBudgets) ||
+    if (!isRecord(item) || !isBillMonth(item.month) ||
+      !(item.essentialsReviewed === undefined || typeof item.essentialsReviewed === "boolean") ||
+      !isMoney(item.expectedIncome) || !isRecord(item.categoryBudgets) ||
       !Object.entries(item.categoryBudgets).every(([category, amount]) =>
-        hasValue(EXPENSE_CATEGORIES, category) && isNonNegative(amount)) ||
+        hasValue(EXPENSE_CATEGORIES, category) && isMoney(amount)) ||
       !(item.categoryBudgetCadences === undefined || (isRecord(item.categoryBudgetCadences) && Object.entries(item.categoryBudgetCadences).every(([category, cadence]) => hasValue(EXPENSE_CATEGORIES, category) && ["daily", "weekly", "monthly", "semester", "one-time"].includes(String(cadence))))) ||
-      !isNonNegative(item.plannedDebtPayment) || !isNonNegative(item.plannedSavings) ||
-      !isNonNegative(item.safetyBuffer)) errors.push(`Monthly plan ${index + 1} is invalid.`);
+      !isMoney(item.plannedDebtPayment) || !isMoney(item.plannedSavings) ||
+      !isMoney(item.safetyBuffer)) errors.push(`Monthly plan ${index + 1} is invalid.`);
   });
   goals.forEach((item, index) => {
-    if (!isRecord(item) || !isText(item.id) || !isText(item.name) || !isPositive(item.targetAmount) ||
-      !isNonNegative(item.currentAmount) || !isNonNegative(item.monthlyContribution) ||
-      !(item.targetDate === undefined || isDate(item.targetDate))) errors.push(`Goal ${index + 1} is invalid.`);
+    if (!isRecord(item) || !isText(item.id) || !isText(item.name) || !isPositiveMoney(item.targetAmount) ||
+      !isMoney(item.currentAmount) || !isMoney(item.monthlyContribution) ||
+      !(item.targetDate === undefined || isDate(item.targetDate)) ||
+      !(item.assetAccountId === undefined || assetIds.has(item.assetAccountId))) errors.push(`Goal ${index + 1} is invalid.`);
   });
   if (value.profile !== undefined && !isProfile(value.profile)) errors.push("The student profile is invalid.");
 
+  requireUniqueIds(assetAccounts, "cash account", errors);
+  requireUniqueIds(liabilityAccounts, "liability account", errors);
+  requireUniqueIds(mealPlanAccounts, "meal plan", errors);
+  requireUniqueIds(transactions, "transaction", errors);
+  requireUniqueIds(obligations, "required payment", errors);
+  requireUniqueIds(goals, "goal", errors);
+  requireUniqueValues(monthlyPlans, "month", "monthly plan month", errors);
+
   if (errors.length) return { ok: false, error: errors.slice(0, 3).join(" ") };
   const data = value as unknown as AccountingData;
+  data.assetAccounts.forEach((account, index) => {
+    if (validateAssetAccount(account, data.transactions).length) errors.push(`Cash account ${index + 1} conflicts with its ledger activity.`);
+  });
+  data.liabilityAccounts.forEach((account, index) => {
+    if (validateLiabilityAccount(account, data.transactions).length) errors.push(`Liability account ${index + 1} conflicts with its ledger activity.`);
+  });
+  data.transactions.forEach((transaction, index) => {
+    const transactionErrors = validateTransaction(transaction, data);
+    if (transactionErrors.length) {
+      errors.push(`Check “${transaction.description}” dated ${transaction.date} (transaction ${index + 1}). ${transactionErrors[0]}`);
+    }
+  });
+  if (errors.length) return { ok: false, error: errors.slice(0, 3).join(" ") };
   const legacySampleData = data.assetAccounts.some((account) => account.id === "sample-checking") &&
     data.assetAccounts.some((account) => account.id === "sample-savings") &&
     data.transactions.some((transaction) => transaction.id === "sample-income");
@@ -118,9 +203,23 @@ export function migrateAndValidate(value: unknown): DataParseResult {
       profile: profile.isSampleData === undefined && legacySampleData
         ? { ...profile, isSampleData: true }
         : profile,
-      obligations: data.obligations ?? [],
+      obligations: (data.obligations ?? []).map((bill) => {
+        if (bill.firstMonth) return bill;
+        const firstMonth = data.transactions.reduce((first, entry) =>
+          entry.type === "expense" && entry.billPayment?.obligationId === bill.id &&
+          entry.billPayment.month < first ? entry.billPayment.month : first, todayIso().slice(0, 7));
+        return { ...bill, firstMonth };
+      }),
+      liabilityAccounts: data.liabilityAccounts.map((account) =>
+        account.minimumPayment && account.dueDay && !account.minimumPaymentStartMonth
+          ? { ...account, minimumPaymentStartMonth: todayIso().slice(0, 7) }
+          : account,
+      ),
       monthlyPlans: data.monthlyPlans ?? [],
-      goals: data.goals ?? [],
+      goals: (data.goals ?? []).map((goal) => goal.assetAccountId ? goal : {
+        ...goal,
+        assetAccountId: data.assetAccounts.find((account) => account.type === "savings")?.id ?? data.assetAccounts[0]?.id,
+      }),
       mealPlanAccounts: data.mealPlanAccounts ?? [],
     },
   };
@@ -128,18 +227,21 @@ export function migrateAndValidate(value: unknown): DataParseResult {
 
 function isTransaction(value: unknown, assetIds: Set<unknown>, liabilityIds: Set<unknown>, mealPlanIds: Set<unknown>): value is Transaction {
   if (!isRecord(value) || !isText(value.id) || !isDate(value.date) || !isText(value.description) ||
-    !isPositive(value.amount) || !["posted", "pending"].includes(String(value.status)) ||
+    !isPositiveMoney(value.amount) || !["posted", "pending"].includes(String(value.status)) ||
     !isText(value.createdAt) || !(value.note === undefined || typeof value.note === "string")) return false;
   if (value.type === "income") return assetIds.has(value.destinationAssetAccountId) && hasValue(INCOME_CATEGORIES, value.category);
   if (value.type === "expense") {
     const accountExists = value.paymentAccountType === "asset"
       ? assetIds.has(value.paymentAccountId)
       : value.paymentAccountType === "liability" && liabilityIds.has(value.paymentAccountId);
-    return accountExists && hasValue(EXPENSE_CATEGORIES, value.category);
+    const link = value.billPayment;
+    return accountExists && hasValue(EXPENSE_CATEGORIES, value.category) &&
+      (link === undefined || (isRecord(link) && isText(link.obligationId) && isBillMonth(link.month)));
   }
   if (value.type === "borrowing") return assetIds.has(value.destinationAssetAccountId) && liabilityIds.has(value.liabilityAccountId);
   if (value.type === "debt-payment") return assetIds.has(value.cashAccountId) && liabilityIds.has(value.liabilityAccountId) &&
-    isNonNegative(value.principalAmount) && isNonNegative(value.interestAmount) &&
+    isMoney(value.principalAmount) && isMoney(value.interestAmount) &&
+    (value.purchasePrincipalAmount === undefined || (isMoney(value.purchasePrincipalAmount) && Number(value.purchasePrincipalAmount) <= Number(value.principalAmount))) &&
     Math.abs(Number(value.amount) - Number(value.principalAmount) - Number(value.interestAmount)) <= 0.005;
   if (value.type === "transfer") return assetIds.has(value.sourceAssetAccountId) &&
     assetIds.has(value.destinationAssetAccountId) && value.sourceAssetAccountId !== value.destinationAssetAccountId;
@@ -153,11 +255,12 @@ function isProfile(value: unknown): value is StudentProfile {
   if (!isRecord(value) || typeof value.onboardingComplete !== "boolean" || !Array.isArray(value.priorities)) return false;
   const priorities = new Set(["make-money-last", "stay-ahead-of-bills", "understand-spending", "control-spending", "build-savings", "reduce-debt"]);
   return value.priorities.every((item) => priorities.has(String(item))) &&
+    (value.guardrailReady === undefined || typeof value.guardrailReady === "boolean") &&
     (value.isSampleData === undefined || typeof value.isSampleData === "boolean") &&
     (value.firstName === undefined || typeof value.firstName === "string") &&
     (value.expectedIncomeSource === undefined || typeof value.expectedIncomeSource === "string") &&
     (value.nextIncomeDate === undefined || isDate(value.nextIncomeDate)) &&
-    (value.nextIncomeAmount === undefined || isNonNegative(value.nextIncomeAmount)) &&
+    (value.nextIncomeAmount === undefined || isMoney(value.nextIncomeAmount)) &&
     (value.housingSituation === undefined || ["dorm", "off-campus", "with-family", "other"].includes(String(value.housingSituation)));
 }
 
@@ -174,11 +277,34 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 function isText(value: unknown): value is string { return typeof value === "string" && value.trim().length > 0; }
 function isDate(value: unknown): value is string { return typeof value === "string" && isValidIsoDate(value); }
-function isNonNegative(value: unknown): value is number { return typeof value === "number" && Number.isFinite(value) && value >= 0; }
-function isPositive(value: unknown): value is number { return isNonNegative(value) && value > 0; }
-function isOptionalNonNegative(value: unknown): boolean { return value === undefined || isNonNegative(value); }
+function isNonNegativeNumber(value: unknown): value is number { return typeof value === "number" && Number.isFinite(value) && value >= 0; }
+function isMoney(value: unknown): value is number {
+  return isMoneyAmount(value);
+}
+function isPositiveMoney(value: unknown): value is number { return isMoney(value) && value > 0; }
+function isOptionalMoney(value: unknown): boolean { return value === undefined || isMoney(value); }
+function isOptionalNonNegativeNumber(value: unknown): boolean { return value === undefined || isNonNegativeNumber(value); }
+function isOptionalWholeNumber(value: unknown): boolean {
+  return value === undefined || (isNonNegativeNumber(value) && Number.isInteger(value));
+}
 function isDueDay(value: unknown): value is number { return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 31; }
 function isOptionalDueDay(value: unknown): boolean { return value === undefined || isDueDay(value); }
 function hasValue(options: Array<{ value: string }>, value: unknown): value is string {
   return typeof value === "string" && options.some((option) => option.value === value);
+}
+
+function requireUniqueIds(items: unknown[], label: string, errors: string[]): void {
+  requireUniqueValues(items, "id", `${label} ID`, errors);
+}
+
+function requireUniqueValues(items: unknown[], key: string, label: string, errors: string[]): void {
+  const seen = new Set<unknown>();
+  for (const item of items) {
+    if (!isRecord(item) || item[key] === undefined) continue;
+    if (seen.has(item[key])) {
+      errors.push(`Duplicate ${label} ${String(item[key])} is not allowed.`);
+      return;
+    }
+    seen.add(item[key]);
+  }
 }

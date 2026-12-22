@@ -13,6 +13,7 @@ export function createSampleData(): AccountingData {
     version: 1,
     profile: {
       onboardingComplete: true,
+      guardrailReady: true,
       isSampleData: true,
       firstName: "Alex",
       priorities: ["make-money-last", "understand-spending", "build-savings"],
@@ -46,6 +47,7 @@ export function createSampleData(): AccountingData {
         openingBalanceDate: monthStart,
         interestRate: 22.9,
         minimumPayment: 35,
+        minimumPaymentStartMonth: today.slice(0, 7),
         dueDay: 18,
       },
     ],
@@ -135,6 +137,7 @@ export function createSampleData(): AccountingData {
     monthlyPlans: [
       {
         month: today.slice(0, 7),
+        essentialsReviewed: true,
         expectedIncome: 1_440,
         categoryBudgets: {
           "rent-housing": 650,
@@ -167,6 +170,7 @@ export function createSampleData(): AccountingData {
         currentAmount: 350,
         targetDate: addDays(today, 150),
         monthlyContribution: 100,
+        assetAccountId: savingsId,
       },
     ],
   };

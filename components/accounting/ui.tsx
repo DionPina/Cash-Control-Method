@@ -1,4 +1,6 @@
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
+import { useId } from "react";
+import { parseNonNegativeAmount } from "@/lib/accounting/format";
 
 export function SectionCard({
   children,
@@ -73,6 +75,20 @@ export const inputClass =
 
 export function TextInput(props: InputHTMLAttributes<HTMLInputElement>) {
   return <input {...props} className={`${inputClass} ${props.className ?? ""}`} />;
+}
+
+export function MoneyTextInput({ value, onChange, placeholder = "0.00" }: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder?: string;
+}) {
+  const errorId = useId();
+  const invalid = parseNonNegativeAmount(value) === null;
+  return <>
+    <TextInput inputMode="decimal" value={value} onChange={(event) => onChange(event.target.value)}
+      placeholder={placeholder} aria-invalid={invalid || undefined} aria-describedby={invalid ? errorId : undefined} />
+    {invalid && <span id={errorId} className="mt-1 block text-xs text-rose-700">Enter a nonnegative amount with up to two decimal places.</span>}
+  </>;
 }
 
 export function SelectInput(props: SelectHTMLAttributes<HTMLSelectElement>) {

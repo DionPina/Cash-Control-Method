@@ -5,6 +5,8 @@ import {
   transactionReferencesLiability,
 } from "./engine.ts";
 import { isValidIsoDate } from "./dates.ts";
+import { isMoneyAmount } from "./format.ts";
+import { isBillMonth } from "./obligations.ts";
 import type {
   AccountingData,
   AssetAccount,
@@ -13,11 +15,11 @@ import type {
 } from "./types.ts";
 
 function isValidAmount(value: number): boolean {
-  return Number.isFinite(value) && value > 0;
+  return isValidNonNegativeAmount(value) && value > 0;
 }
 
 function isValidNonNegativeAmount(value: number): boolean {
-  return Number.isFinite(value) && value >= 0;
+  return isMoneyAmount(value);
 }
 
 export function validateAssetAccount(
@@ -60,7 +62,7 @@ export function validateLiabilityAccount(
   }
   if (
     account.interestRate !== undefined &&
-    !isValidNonNegativeAmount(account.interestRate)
+    (!Number.isFinite(account.interestRate) || account.interestRate < 0)
   ) {
     errors.push("Interest rate must be zero or a positive number.");
   }
@@ -143,6 +145,15 @@ export function validateTransaction(
           : liabilityAccount(data, transaction.paymentAccountId);
       if (!paymentAccount) errors.push("Select a valid payment account.");
       if (!transaction.category) errors.push("Select an expense category.");
+      if (transaction.billPayment) {
+        const { obligationId, month } = transaction.billPayment;
+        const bill = data.obligations?.find((item) => item.id === obligationId);
+        if (!bill || !isBillMonth(month) || (bill.firstMonth && month < bill.firstMonth)) {
+          errors.push("Select an existing bill and a valid billing month.");
+        } else if (bill.category !== transaction.category) {
+          errors.push("Use the same category as the linked bill.");
+        }
+      }
       validateAccountDate(errors, transaction.date, paymentAccount);
       break;
     }
@@ -165,6 +176,10 @@ export function validateTransaction(
       }
       if (!isValidNonNegativeAmount(transaction.interestAmount)) {
         errors.push("Interest must be zero or a positive number.");
+      }
+      if (transaction.purchasePrincipalAmount !== undefined &&
+        (!isValidNonNegativeAmount(transaction.purchasePrincipalAmount) || transaction.purchasePrincipalAmount > transaction.principalAmount)) {
+        errors.push("The recent-purchase portion must be between zero and the principal amount.");
       }
       if (transaction.principalAmount + transaction.interestAmount <= 0) {
         errors.push("Enter a principal or interest amount greater than zero.");

@@ -15,6 +15,7 @@ import {
   budgetVariances,
   budgetAmountForMonth,
   calculateProtectedCash,
+  calculateLiabilityReserves,
   calculatePlanProgress,
   calculateSafeToSpend,
   planForMonth,
@@ -27,6 +28,7 @@ import {
 } from "../lib/accounting/persistence.ts";
 import { buildOnboardingData } from "../lib/accounting/onboarding.ts";
 import { createSampleData } from "../lib/accounting/sampleData.ts";
+import { parseNonNegativeAmount, parsePositiveAmount } from "../lib/accounting/format.ts";
 import {
   validateAssetAccount,
   validateTransaction,
@@ -341,7 +343,7 @@ test("plan snapshot keeps expected amounts separate from posted activity", () =>
   assert.equal(snapshot.debtPaymentRemaining, 90);
   assert.equal(snapshot.savingsContributed, 200);
   assert.equal(snapshot.savingsRemaining, 0);
-  assert.equal(snapshot.availableAfterPlan, 3_400);
+  assert.equal(snapshot.availableAfterPlan, 3_300);
 });
 
 test("plan progress counts only expected income that has not arrived", () => {
@@ -360,7 +362,7 @@ test("plan progress counts only expected income that has not arrived", () => {
 
   assert.equal(progress.totalCash, 3_290);
   assert.equal(progress.expectedIncomeRemaining, 500);
-  assert.equal(progress.availableAfterPlan, 3_790);
+  assert.equal(progress.availableAfterPlan, 3_690);
 });
 
 test("required payments supplement category budgets without being counted twice", () => {
@@ -409,10 +411,11 @@ test("goal contributions and savings transfers connect to the plan once", () => 
 test("safe-to-spend stops at next income and protects known bills", () => {
   const snapshot = calculateSafeToSpend({
     ...data,
-    profile: { onboardingComplete: true, priorities: [], nextIncomeDate: "2026-01-20" },
+    profile: { onboardingComplete: true, guardrailReady: true, priorities: [], nextIncomeDate: "2026-01-20" },
     obligations: [{ id: "phone", name: "Phone", amount: 60, dueDay: 18, category: "phone-internet" }],
     monthlyPlans: [{
       month: "2026-01",
+      essentialsReviewed: true,
       expectedIncome: 0,
       categoryBudgets: {},
       plannedDebtPayment: 0,
@@ -424,7 +427,7 @@ test("safe-to-spend stops at next income and protects known bills", () => {
   assert.equal(snapshot.horizonDate, "2026-01-20");
   assert.equal(snapshot.upcomingRequiredPayments, 60);
   assert.equal(snapshot.pendingCashOutflows, 999);
-  assert.equal(snapshot.safeToSpend, 2_131);
+  assert.equal(snapshot.safeToSpend, 2_031);
   assert.equal(snapshot.isCalculated, true);
 });
 
@@ -432,29 +435,78 @@ test("safe-to-spend is not presented as calculated before needs are planned", ()
   const snapshot = calculateSafeToSpend({
     ...data,
     transactions: [],
+    profile: { onboardingComplete: true, guardrailReady: true, priorities: [] },
     monthlyPlans: [{
       month: "2026-01",
       expectedIncome: 1_000,
       categoryBudgets: {},
       plannedDebtPayment: 0,
       plannedSavings: 0,
-      safetyBuffer: 0,
+      safetyBuffer: 1,
     }],
   }, "2026-01-15");
 
   assert.equal(snapshot.cashNow, 1_500);
   assert.equal(snapshot.isCalculated, false);
+  assert.match(snapshot.incompleteReason, /essential spending/);
+});
+
+test("safe-to-spend covers essentials in each month before next income", () => {
+  const january = {
+    month: "2026-01", essentialsReviewed: true, expectedIncome: 0, categoryBudgets: { groceries: 100 },
+    plannedDebtPayment: 0, plannedSavings: 0, safetyBuffer: 10,
+  };
+  const groceries = { ...transactions.find((item) => item.id === "cash-expense"), date: "2026-01-30" };
+  const records = {
+    ...data, transactions: [groceries], liabilityAccounts: [],
+    profile: { onboardingComplete: true, guardrailReady: true, priorities: [], nextIncomeDate: "2026-02-05" },
+  };
+  const february = { ...january, month: "2026-02", categoryBudgets: { groceries: 28 }, categoryBudgetCadences: { groceries: "daily" } };
+  const withFuturePlan = calculateSafeToSpend({ ...records, monthlyPlans: [january, february] }, "2026-01-31");
+  assert.equal(withFuturePlan.plannedNeedsRemaining, 140);
+  assert.equal(withFuturePlan.safeToSpend, 1250);
+  assert.equal(withFuturePlan.isCalculated, true);
+
+  const withNoFuturePlan = calculateSafeToSpend({ ...records, monthlyPlans: [january] }, "2026-01-31");
+  assert.equal(withNoFuturePlan.isCalculated, false);
+  assert.match(withNoFuturePlan.incompleteReason, /February 2026/);
+
+  const repeat = { ...january, categoryBudgets: { groceries: 70, entertainment: 60 }, categoryBudgetCadences: { groceries: "weekly", entertainment: "one-time" } };
+  const repeated = calculateSafeToSpend({ ...records, monthlyPlans: [repeat] }, "2026-01-31");
+  assert.equal(repeated.isCalculated, true);
+  assert.equal(repeated.plannedNeedsRemaining, 120);
+  const partiallyCovered = {
+    ...repeat,
+    categoryBudgets: { ...repeat.categoryBudgets, "gas-transportation": 50 },
+  };
+  assert.equal(calculateSafeToSpend({ ...records, monthlyPlans: [partiallyCovered] }, "2026-01-31").isCalculated, false);
+});
+
+test("late minimums carry across months and posted payments settle the oldest first", () => {
+  const base = {
+    ...data,
+    transactions: [],
+    liabilityAccounts: [{ ...card, openingBalance: 500, minimumPayment: 50, dueDay: 20, minimumPaymentStartMonth: "2026-01" }],
+    profile: { onboardingComplete: true, guardrailReady: true, priorities: [], nextIncomeDate: "2026-02-05" },
+  };
+  assert.equal(calculateSafeToSpend(base, "2026-01-21").existingDebtPaymentReserve, 50);
+  assert.equal(calculateSafeToSpend(base, "2026-02-03").existingDebtPaymentReserve, 50);
+  const payment = { ...transactions.find((item) => item.id === "debt-payment"), date: "2026-02-02", principalAmount: 30, amount: 30, interestAmount: 0 };
+  const paid = { ...base, transactions: [payment] };
+  assert.equal(calculateSafeToSpend(paid, "2026-02-03").existingDebtPaymentReserve, 20);
+  assert.equal(calculateSafeToSpend({ ...paid, profile: { ...base.profile, nextIncomeDate: "2026-02-21" } }, "2026-02-03").existingDebtPaymentReserve, 70);
 });
 
 test("safe-to-spend protects the share of planned needs before next income", () => {
   const snapshot = calculateSafeToSpend({
     ...data,
     transactions: [],
-    profile: { onboardingComplete: true, priorities: [], nextIncomeDate: "2026-01-20" },
+    profile: { onboardingComplete: true, guardrailReady: true, priorities: [], nextIncomeDate: "2026-01-20" },
     monthlyPlans: [{
       month: "2026-01",
       expectedIncome: 0,
       categoryBudgets: { groceries: 310 },
+      essentialsReviewed: true,
       plannedDebtPayment: 0,
       plannedSavings: 0,
       safetyBuffer: 0,
@@ -490,7 +542,246 @@ test("goal reserves still protect cash when they exceed protected-account balanc
 
   assert.equal(protection.accountProtectedBalance, 500);
   assert.equal(protection.goalReservedBalance, 700);
+  assert.equal(protection.protectedCash, 500);
+});
+
+test("negative cash never turns protected cash into a negative reserve", () => {
+  const protection = calculateProtectedCash({
+    version: 1,
+    assetAccounts: [
+      { ...checking, openingBalance: 0 },
+      { ...savings, openingBalance: 50, protectFromSpending: true },
+    ],
+    liabilityAccounts: [],
+    transactions: [{
+      id: "overdraft",
+      type: "expense",
+      date: "2026-01-10",
+      description: "Unexpected charge",
+      amount: 100,
+      paymentAccountType: "asset",
+      paymentAccountId: "checking",
+      category: "bank-financial-fees",
+      status: "posted",
+      createdAt: "2026-01-10T12:00:00.000Z",
+    }],
+  }, "2026-01-15");
+
+  assert.equal(protection.accountProtectedBalance, 50);
+  assert.equal(protection.protectedCash, 0);
+});
+
+test("safe-to-spend requires an explicit review even when a minimum payment exists", () => {
+  const snapshot = calculateSafeToSpend({
+    version: 1,
+    profile: { onboardingComplete: true, priorities: [] },
+    assetAccounts: [{ ...checking, openingBalance: 1_000 }],
+    liabilityAccounts: [{ ...card, openingBalance: 100, minimumPayment: 25, dueDay: 20 }],
+    transactions: [],
+  }, "2026-01-15");
+
+  assert.equal(snapshot.safeToSpend, 975);
+  assert.equal(snapshot.isCalculated, false);
+});
+
+test("a posted bill paid early is not reserved a second time", () => {
+  const records = {
+    version: 1,
+    profile: { onboardingComplete: true, guardrailReady: true, priorities: [] },
+    assetAccounts: [{ ...checking, openingBalance: 1_000 }],
+    liabilityAccounts: [],
+    transactions: [{
+      id: "rent-paid",
+      type: "expense",
+      date: "2026-01-05",
+      description: "January rent",
+      amount: 300,
+      paymentAccountType: "asset",
+      paymentAccountId: "checking",
+      category: "rent-housing",
+      billPayment: { obligationId: "rent", month: "2026-01" },
+      status: "posted",
+      createdAt: "2026-01-05T12:00:00.000Z",
+    }],
+    obligations: [{ id: "rent", name: "Rent", amount: 300, dueDay: 20, category: "rent-housing", firstMonth: "2026-01" }],
+  };
+  const snapshot = calculateSafeToSpend(records, "2026-01-15");
+
+  assert.equal(snapshot.cashNow, 700);
+  assert.equal(snapshot.upcomingRequiredPayments, 0);
+  assert.equal(snapshot.safeToSpend, 700);
+
+  const payment = records.transactions[0];
+  const unlinked = calculateSafeToSpend({ ...records, transactions: [{ ...payment, billPayment: undefined }] }, "2026-01-15");
+  assert.equal(unlinked.upcomingRequiredPayments, 300);
+  assert.equal(unlinked.safeToSpend, 400);
+
+  const pending = calculateSafeToSpend({ ...records, transactions: [{ ...payment, amount: 100, status: "pending" }] }, "2026-01-15");
+  assert.equal(pending.upcomingRequiredPayments, 200);
+  assert.equal(pending.pendingCashOutflows, 100);
+  assert.equal(pending.safeToSpend, 700);
+
+  const overdue = calculateSafeToSpend({ ...records, transactions: [{ ...payment, amount: 100 }] }, "2026-02-15");
+  assert.equal(overdue.upcomingRequiredPayments, 500);
+  assert.equal(overdue.safeToSpend, 400);
+});
+
+test("a card reserve cannot satisfy a different liability's minimum payment", () => {
+  const snapshot = calculateSafeToSpend({
+    version: 1,
+    profile: { onboardingComplete: true, guardrailReady: true, priorities: [] },
+    assetAccounts: [{ ...checking, openingBalance: 1_000 }],
+    liabilityAccounts: [
+      { ...card, id: "card-a", openingBalance: 100, minimumPayment: 35, dueDay: 20 },
+      { ...card, id: "card-b", openingBalance: 100, minimumPayment: 35, dueDay: 20 },
+    ],
+    transactions: [{
+      id: "card-a-purchase",
+      type: "expense",
+      date: "2026-01-10",
+      description: "Books",
+      amount: 50,
+      paymentAccountType: "liability",
+      paymentAccountId: "card-a",
+      category: "textbooks-school-supplies",
+      status: "posted",
+      createdAt: "2026-01-10T12:00:00.000Z",
+    }],
+  }, "2026-01-15");
+
+  assert.equal(snapshot.cardPaymentReserve, 50);
+  assert.equal(snapshot.existingDebtPaymentReserve, 35);
+  assert.equal(snapshot.safeToSpend, 915);
+});
+
+test("a budgeted credit purchase moves planned spending into a card-payment reserve", () => {
+  const base = {
+    version: 1,
+    assetAccounts: [{ ...checking, openingBalance: 1_000 }],
+    liabilityAccounts: [{ ...card, openingBalance: 300 }],
+    transactions: [],
+    monthlyPlans: [{ month: "2026-01", expectedIncome: 0, categoryBudgets: { groceries: 100 }, plannedDebtPayment: 0, plannedSavings: 0, safetyBuffer: 0 }],
+  };
+  const before = calculateSafeToSpend(base, "2026-01-15");
+  const purchase = { id: "purchase", type: "expense", date: "2026-01-15", description: "Groceries", amount: 60, paymentAccountType: "liability", paymentAccountId: "card", category: "groceries", status: "posted", createdAt: "2026-01-15T12:00:00.000Z" };
+  const afterData = { ...base, transactions: [purchase] };
+  const after = calculateSafeToSpend(afterData, "2026-01-15");
+  const report = generateMonthlyReport(afterData, "2026-01-15");
+
+  assert.equal(after.cashNow, before.cashNow);
+  assert.equal(after.cardPaymentReserve, 60);
+  assert.equal(report.totalExpensesIncurred, 60);
+  assert.equal(report.endingPosition.totalLiabilities - report.beginningPosition.totalLiabilities, 60);
+  assert.ok(after.safeToSpend <= before.safeToSpend);
+});
+
+test("an over-budget credit purchase reduces spending capacity and remains visible as a reserve", () => {
+  const overBudget = {
+    version: 1,
+    assetAccounts: [{ ...checking, openingBalance: 1_000 }],
+    liabilityAccounts: [{ ...card, openingBalance: 0 }],
+    transactions: [{ id: "purchase", type: "expense", date: "2026-01-15", description: "Groceries", amount: 150, paymentAccountType: "liability", paymentAccountId: "card", category: "groceries", status: "posted", createdAt: "2026-01-15T12:00:00.000Z" }],
+    monthlyPlans: [{ month: "2026-01", expectedIncome: 0, categoryBudgets: { groceries: 100 }, plannedDebtPayment: 0, plannedSavings: 0, safetyBuffer: 0 }],
+  };
+  const snapshot = calculateSafeToSpend(overBudget, "2026-01-15");
+
+  assert.equal(snapshot.cardPaymentReserve, 150);
+  assert.equal(snapshot.plannedNeedsRemaining, 0);
+  assert.equal(snapshot.safeToSpend, 850);
+});
+
+test("card principal payment releases the matching reserve without recording another expense", () => {
+  const purchase = { id: "purchase", type: "expense", date: "2026-01-10", description: "Books", amount: 80, paymentAccountType: "liability", paymentAccountId: "card", category: "textbooks-school-supplies", status: "posted", createdAt: "2026-01-10T12:00:00.000Z" };
+  const payment = { id: "payment", type: "debt-payment", date: "2026-01-15", description: "Pay card", amount: 80, cashAccountId: "checking", liabilityAccountId: "card", principalAmount: 80, interestAmount: 0, purchasePrincipalAmount: 80, status: "posted", createdAt: "2026-01-15T12:00:00.000Z" };
+  const paidData = { version: 1, assetAccounts: [{ ...checking, openingBalance: 1_000 }], liabilityAccounts: [{ ...card, openingBalance: 300 }], transactions: [purchase, payment], monthlyPlans: [{ month: "2026-01", expectedIncome: 0, categoryBudgets: { "textbooks-school-supplies": 100 }, plannedDebtPayment: 0, plannedSavings: 0, safetyBuffer: 0 }] };
+  const snapshot = calculateSafeToSpend(paidData, "2026-01-15");
+  const report = generateMonthlyReport(paidData, "2026-01-15");
+
+  assert.equal(snapshot.cashNow, 920);
+  assert.equal(snapshot.cardPaymentReserve, 0);
+  assert.equal(report.totalExpensesIncurred, 80);
+  assert.equal(report.debtPrincipalPaid, 80);
+  assert.equal(report.endingPosition.totalLiabilities, 300);
+});
+
+test("interest payment reduces cash and records interest expense separately", () => {
+  const interest = { id: "interest", type: "debt-payment", date: "2026-01-15", description: "Card interest", amount: 12, cashAccountId: "checking", liabilityAccountId: "card", principalAmount: 0, interestAmount: 12, purchasePrincipalAmount: 0, status: "posted", createdAt: "2026-01-15T12:00:00.000Z" };
+  const interestData = { version: 1, assetAccounts: [{ ...checking, openingBalance: 1_000 }], liabilityAccounts: [card], transactions: [interest] };
+  const report = generateMonthlyReport(interestData, "2026-01-15");
+
+  assert.equal(report.endingPosition.totalCash, 988);
+  assert.equal(report.interestExpensePaid, 12);
+  assert.equal(report.totalExpensesIncurred, 12);
+});
+
+test("a transfer into protected savings preserves total cash and lowers everyday availability", () => {
+  const protectedSavings = { ...savings, openingBalance: 500, protectFromSpending: true };
+  const base = { version: 1, assetAccounts: [{ ...checking, openingBalance: 1_000 }, protectedSavings], liabilityAccounts: [], transactions: [], monthlyPlans: [{ month: "2026-01", expectedIncome: 0, categoryBudgets: {}, plannedDebtPayment: 0, plannedSavings: 0, safetyBuffer: 1 }] };
+  const before = calculateSafeToSpend(base, "2026-01-15");
+  const moved = { ...base, transactions: [{ id: "move", type: "transfer", date: "2026-01-15", description: "Protect cash", amount: 100, sourceAssetAccountId: "checking", destinationAssetAccountId: "savings", status: "posted", createdAt: "2026-01-15T12:00:00.000Z" }] };
+  const after = calculateSafeToSpend(moved, "2026-01-15");
+
+  assert.equal(after.cashNow, before.cashNow);
+  assert.equal(after.accountProtectedBalance, before.accountProtectedBalance + 100);
+  assert.equal(after.safeToSpend, before.safeToSpend - 100);
+});
+
+test("account-linked goals count overlap once and separate reserves in addition", () => {
+  const protection = calculateProtectedCash({
+    version: 1,
+    assetAccounts: [{ ...checking, openingBalance: 1_000 }, { ...savings, openingBalance: 500, protectFromSpending: true }],
+    liabilityAccounts: [],
+    transactions: [],
+    goals: [
+      { id: "emergency", name: "Emergency", targetAmount: 1_000, currentAmount: 350, monthlyContribution: 0, assetAccountId: "savings" },
+      { id: "laptop", name: "Laptop", targetAmount: 1_000, currentAmount: 200, monthlyContribution: 0, assetAccountId: "checking" },
+    ],
+  }, "2026-01-15");
+
+  assert.equal(protection.accountProtectedBalance, 500);
+  assert.equal(protection.goalReservedBalance, 550);
+  assert.equal(protection.goalReserveOutsideProtected, 200);
   assert.equal(protection.protectedCash, 700);
+});
+
+test("pending, posted, edited, and reversed card purchases rebuild the reserve once", () => {
+  const purchase = { id: "purchase", type: "expense", date: "2026-01-15", description: "Books", amount: 50, paymentAccountType: "liability", paymentAccountId: "card", category: "textbooks-school-supplies", status: "pending", createdAt: "2026-01-15T12:00:00.000Z" };
+  const base = { version: 1, assetAccounts: [checking], liabilityAccounts: [card] };
+
+  assert.equal(calculateLiabilityReserves({ ...base, transactions: [purchase] }, "2026-01-31").cardPaymentReserve, 0);
+  assert.equal(calculateLiabilityReserves({ ...base, transactions: [{ ...purchase, status: "posted" }] }, "2026-01-31").cardPaymentReserve, 50);
+  assert.equal(calculateLiabilityReserves({ ...base, transactions: [{ ...purchase, status: "posted", amount: 70 }] }, "2026-01-31").cardPaymentReserve, 70);
+  assert.equal(calculateLiabilityReserves({ ...base, transactions: [] }, "2026-01-31").cardPaymentReserve, 0);
+});
+
+test("unpaid purchase reserves carry across month rollover and backup restoration", () => {
+  const rolloverData = {
+    version: 1,
+    assetAccounts: [checking],
+    liabilityAccounts: [card],
+    transactions: [{ id: "purchase", type: "expense", date: "2026-01-31", description: "Books", amount: 75, paymentAccountType: "liability", paymentAccountId: "card", category: "textbooks-school-supplies", status: "posted", createdAt: "2026-01-31T12:00:00.000Z" }],
+  };
+  const restored = parseAccountingBackup(createAccountingBackup(rolloverData));
+
+  assert.equal(calculateLiabilityReserves(rolloverData, "2026-02-15").cardPaymentReserve, 75);
+  assert.equal(restored.ok, true);
+  assert.equal(restored.ok && calculateLiabilityReserves(restored.data, "2026-02-15").cardPaymentReserve, 75);
+});
+
+test("opening debt remains separate from newly recorded card purchases", () => {
+  const openingData = {
+    version: 1,
+    assetAccounts: [checking],
+    liabilityAccounts: [{ ...card, openingBalance: 300 }],
+    transactions: [
+      { id: "purchase", type: "expense", date: "2026-01-10", description: "Books", amount: 50, paymentAccountType: "liability", paymentAccountId: "card", category: "textbooks-school-supplies", status: "posted", createdAt: "2026-01-10T12:00:00.000Z" },
+      { id: "payment", type: "debt-payment", date: "2026-01-15", description: "Opening debt payment", amount: 100, cashAccountId: "checking", liabilityAccountId: "card", principalAmount: 100, interestAmount: 0, purchasePrincipalAmount: 0, status: "posted", createdAt: "2026-01-15T12:00:00.000Z" },
+    ],
+  };
+  const reserve = calculateLiabilityReserves(openingData, "2026-01-31");
+
+  assert.equal(reserve.cardPaymentReserve, 50);
+  assert.equal(reserve.existingDebtBalance, 200);
 });
 
 test("pending credit purchases do not reduce pending cash outflows", () => {
@@ -516,6 +807,15 @@ test("backup round-trip validates nested accounting records", () => {
 
   assert.equal(parsed.ok, true);
   assert.equal(parsed.ok && parsed.data.transactions.length, transactions.length);
+  assert.equal(backup.schemaVersion, 2);
+  assert.equal(backup.data.version, 2);
+  assert.equal(backup.data.assetAccounts[0].openingBalance, 100_000);
+  assert.equal(backup.data.transactions[0].amount, 100_000);
+  assert.equal(parsed.ok && parsed.data.assetAccounts[0].openingBalance, 1_000);
+  assert.equal(parseAccountingBackup({ ...backup, schemaVersion: 1 }).ok, false);
+  assert.equal(parseAccountingBackup({ format: backup.format, schemaVersion: 1, data }).ok, true);
+  backup.data.transactions[0].amount = 9.99;
+  assert.equal(parseAccountingBackup(backup).ok, false);
 });
 
 test("sample data stays labeled and protects emergency savings", () => {
@@ -547,6 +847,80 @@ test("stored data validation rejects malformed nested records", () => {
 
   assert.equal(parsed.ok, false);
   assert.match(parsed.error, /Transaction 1 is invalid/);
+});
+
+test("backup validation rejects duplicate IDs", () => {
+  const parsed = migrateAndValidate({
+    ...data,
+    assetAccounts: [checking, { ...savings, id: checking.id }],
+  });
+
+  assert.equal(parsed.ok, false);
+  assert.match(parsed.error, /Duplicate cash account ID/);
+});
+
+test("backup validation rejects activity before an account opening date", () => {
+  const parsed = migrateAndValidate({
+    ...data,
+    transactions: [{ ...transactions[0], date: "2025-12-31" }],
+  });
+
+  assert.equal(parsed.ok, false);
+  assert.match(parsed.error, /not accounting-safe|conflicts with its ledger activity/);
+});
+
+test("backup validation rejects debt principal above the balance owed", () => {
+  const parsed = migrateAndValidate({
+    version: 1,
+    assetAccounts: [checking],
+    liabilityAccounts: [{ ...card, openingBalance: 100 }],
+    transactions: [{
+      id: "oversized-payment",
+      type: "debt-payment",
+      date: "2026-01-10",
+      description: "Impossible payment",
+      amount: 500,
+      cashAccountId: "checking",
+      liabilityAccountId: "card",
+      principalAmount: 500,
+      interestAmount: 0,
+      status: "posted",
+      createdAt: "2026-01-10T12:00:00.000Z",
+    }],
+  });
+
+  assert.equal(parsed.ok, false);
+  assert.match(parsed.error, /posted balance owed/);
+});
+
+test("backup validation rejects fractional-cent money", () => {
+  const parsed = migrateAndValidate({
+    ...data,
+    transactions: [{ ...transactions[0], amount: 0.001 }],
+  });
+
+  assert.equal(parsed.ok, false);
+  assert.match(parsed.error, /Transaction 1 is invalid/);
+});
+
+test("money entry accepts cents and rejects hidden fractional cents", () => {
+  assert.equal(parsePositiveAmount("$12.34"), 12.34);
+  assert.equal(parseNonNegativeAmount("0.00"), 0);
+  assert.equal(parsePositiveAmount("0.001"), null);
+  assert.equal(parseNonNegativeAmount("12.345"), null);
+  assert.equal(parsePositiveAmount("1e3"), null);
+  assert.equal(parsePositiveAmount("1,23"), null);
+  assert.equal(parsePositiveAmount("999,999,999,999.99"), 999_999_999_999.99);
+});
+
+test("ledger balance and financial position aggregate cents exactly", () => {
+  const income = { ...transactions[0], amount: 0.1 };
+  const anotherIncome = { ...income, id: "another", amount: 0.2 };
+  const position = calculateFinancialPosition({
+    ...data, assetAccounts: [{ ...checking, openingBalance: 0.03 }],
+    liabilityAccounts: [], transactions: [income, anotherIncome],
+  }, { date: "2026-01-03", includeDate: true });
+  assert.equal(position.totalCash, 0.33);
 });
 
 test("onboarding creates one connected opening position and monthly plan", () => {
@@ -582,7 +956,9 @@ test("onboarding creates one connected opening position and monthly plan", () =>
   }, "2026-01-15");
 
   assert.equal(onboarding.profile.onboardingComplete, true);
+  assert.equal(onboarding.profile.guardrailReady, true);
   assert.equal(onboarding.assetAccounts.length, 2);
+  assert.equal(onboarding.assetAccounts.find((account) => account.type === "savings").protectFromSpending, true);
   assert.equal(onboarding.liabilityAccounts[0].openingBalance, 300);
   assert.equal(onboarding.obligations[0].amount, 500);
   assert.deepEqual(onboarding.monthlyPlans[0].categoryBudgets, {
