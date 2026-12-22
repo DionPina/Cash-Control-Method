@@ -5,11 +5,13 @@ import {
   transactionReferencesLiability,
 } from "./engine.ts";
 import { isValidIsoDate } from "./dates.ts";
-import { isMoneyAmount } from "./format.ts";
+import { formatCurrency, isMoneyAmount, toCents } from "./format.ts";
 import { isBillMonth } from "./obligations.ts";
+import { sumExpenseShares } from "./sharedExpenses.ts";
 import type {
   AccountingData,
   AssetAccount,
+  ExpenseTransaction,
   LiabilityAccount,
   Transaction,
 } from "./types.ts";
@@ -119,6 +121,45 @@ function validateAccountDate(
   }
 }
 
+export function purchaseReturnExpenseId(transaction: Transaction): string | undefined {
+  if (transaction.type === "card-refund") return transaction.expenseId;
+  if (transaction.type === "income") return transaction.purchaseReturn?.expenseId;
+}
+
+function sharedReturnTotals(expenseId: string, transactions: Transaction[], editingId?: string) {
+  let reimbursed = 0;
+  let refunded = 0;
+  const byShare = new Map<string, number>();
+  for (const item of transactions) {
+    if (item.id === editingId || purchaseReturnExpenseId(item) !== expenseId) continue;
+    const cents = toCents(item.amount);
+    if (item.type === "income" && item.purchaseReturn?.kind === "reimbursement") {
+      reimbursed += cents;
+      const shareId = item.purchaseReturn.shareId;
+      if (shareId) byShare.set(shareId, (byShare.get(shareId) ?? 0) + cents);
+    } else {
+      refunded += cents;
+    }
+  }
+  return { reimbursed, refunded, byShare };
+}
+
+export function purchaseReturnCapacity(purchase: ExpenseTransaction, transactions: Transaction[], editingId?: string) {
+  const totals = sharedReturnTotals(purchase.id, transactions, editingId);
+  const remainingCents = Math.max(0, toCents(purchase.amount) - totals.refunded - totals.reimbursed);
+  const shares = purchase.shares ?? [];
+  const reimbursementByShare = new Map<string, number>();
+  if (!shares.length) return { remainingCents, refundCents: remainingCents, reimbursementCents: remainingCents, reimbursementByShare };
+
+  const planned = sumExpenseShares(shares);
+  const reimbursementCents = Math.max(0, Math.min(remainingCents, planned - totals.reimbursed));
+  const refundCents = Math.max(0, Math.min(remainingCents, toCents(purchase.amount) - planned - totals.refunded));
+  for (const share of shares) {
+    reimbursementByShare.set(share.id, Math.max(0, Math.min(reimbursementCents, toCents(share.amount) - (totals.byShare.get(share.id) ?? 0))));
+  }
+  return { remainingCents, refundCents, reimbursementCents, reimbursementByShare };
+}
+
 export function validateTransaction(
   transaction: Transaction,
   data: AccountingData,
@@ -138,6 +179,12 @@ export function validateTransaction(
       validateAccountDate(errors, transaction.date, destination);
       break;
     }
+    case "card-refund": {
+      const card = liabilityAccount(data, transaction.liabilityAccountId);
+      if (card?.type !== "credit-card") errors.push("Select the credit card used for the original purchase.");
+      validateAccountDate(errors, transaction.date, card);
+      break;
+    }
     case "expense": {
       const paymentAccount =
         transaction.paymentAccountType === "asset"
@@ -145,6 +192,17 @@ export function validateTransaction(
           : liabilityAccount(data, transaction.paymentAccountId);
       if (!paymentAccount) errors.push("Select a valid payment account.");
       if (!transaction.category) errors.push("Select an expense category.");
+      if (transaction.shares?.length) {
+        const shares = transaction.shares;
+        if (shares.some((share) => !share.name.trim() || !isValidAmount(share.amount))) {
+          errors.push("Enter a name and an amount greater than zero for each person sharing this purchase.");
+        }
+        if (new Set(shares.map((share) => share.id)).size !== shares.length) errors.push("Each share needs a unique ID.");
+        const planned = sumExpenseShares(shares);
+        const { refunded, reimbursed } = sharedReturnTotals(transaction.id, data.transactions);
+        if (planned > toCents(transaction.amount) - refunded) errors.push("The other shares cannot add up to more than the purchase amount after refunds.");
+        if (planned < reimbursed) errors.push("The other shares must cover the reimbursements already recorded for this purchase.");
+      }
       if (transaction.billPayment) {
         const { obligationId, month } = transaction.billPayment;
         const bill = data.obligations?.find((item) => item.id === obligationId);
@@ -195,19 +253,16 @@ export function validateTransaction(
       validateAccountDate(errors, transaction.date, cash);
       validateAccountDate(errors, transaction.date, liability);
       if (liability && transaction.status === "posted") {
-        const availableBalance = calculateLiabilityBalance(
+        const boundary = { date: transaction.date, includeDate: true };
+        // A refund can leave a credit balance when a student still pays the original statement amount.
+        const balanceBeforeRefunds = calculateLiabilityBalance(
           liability,
-          data.transactions,
-          { date: transaction.date, includeDate: true },
+          data.transactions.filter((item) => item.type !== "card-refund"),
+          boundary,
           transaction.id,
         );
-        if (transaction.principalAmount > availableBalance + 0.005) {
-          errors.push(
-            `Principal cannot exceed the ${availableBalance.toLocaleString("en-US", {
-              style: "currency",
-              currency: "USD",
-            })} posted balance owed.`,
-          );
+        if (transaction.principalAmount > balanceBeforeRefunds + 0.005) {
+          errors.push(`Principal cannot exceed the ${formatCurrency(balanceBeforeRefunds)} posted balance owed before card refunds.`);
         }
       }
       break;
@@ -250,6 +305,37 @@ export function validateTransaction(
     }
   }
 
+  const expenseId = purchaseReturnExpenseId(transaction);
+  if (expenseId) {
+    const original = data.transactions.find((item) => item.id === expenseId);
+    if (original?.type !== "expense" || original.status !== "posted") {
+      errors.push("A linked refund or reimbursement needs its original posted purchase.");
+    } else if (transaction.type === "card-refund" &&
+      (original.paymentAccountType !== "liability" || original.paymentAccountId !== transaction.liabilityAccountId)) {
+      errors.push("The refund must go to the credit card used for the original purchase.");
+    } else if (transaction.date < original.date) {
+      errors.push("Money back cannot be dated before the original purchase.");
+    } else {
+      const capacity = purchaseReturnCapacity(original, data.transactions, transaction.id);
+      const cents = toCents(transaction.amount);
+      const reimbursement = transaction.type === "income" && transaction.purchaseReturn?.kind === "reimbursement"
+        ? transaction.purchaseReturn : undefined;
+      const shares = original.shares ?? [];
+      if (cents > capacity.remainingCents) {
+        errors.push(`The purchase has ${formatCurrency(capacity.remainingCents / 100)} left to refund or reimburse after other linked entries.`);
+      } else if (reimbursement && cents > capacity.reimbursementCents) {
+        errors.push("This reimbursement exceeds the remaining amount for the shared purchase.");
+      } else if (reimbursement?.shareId) {
+        const person = shares.find((share) => share.id === reimbursement.shareId);
+        if (!person) errors.push("Keep the share for this reimbursement or edit the linked reimbursement first.");
+        else if (cents > (capacity.reimbursementByShare.get(person.id) ?? 0)) {
+          errors.push(`This reimbursement exceeds ${person.name}’s remaining share.`);
+        }
+      } else if (!reimbursement && cents > capacity.refundCents) {
+        errors.push("Update the shared amounts on the original purchase before recording this refund.");
+      }
+    }
+  }
   return [...new Set(errors)];
 }
 

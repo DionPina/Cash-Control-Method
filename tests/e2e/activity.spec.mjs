@@ -12,26 +12,26 @@ const fixtures = [
 
 async function openWorkspace(page, path = "/", options = {}) {
   await page.clock.setFixedTime(new Date(2026, 1, 10, 12));
-  await page.addInitScript(({ account, transactions, monthlyPlans, obligations, profile }) => {
+  await page.addInitScript(({ account, liabilityAccounts, transactions, monthlyPlans, obligations, profile }) => {
     if (sessionStorage.getItem("activitySeeded")) return;
     sessionStorage.setItem("activitySeeded", "true");
     localStorage.setItem("cash-control-accounting:v1", JSON.stringify({
       version: 1,
       profile: { onboardingComplete: true, priorities: [], ...profile },
       assetAccounts: [account],
-      liabilityAccounts: [],
+      liabilityAccounts,
       monthlyPlans,
       obligations,
       transactions: transactions.map((entry) => ({
-        ...entry,
         type: "expense",
         paymentAccountId: account.id,
         paymentAccountType: "asset",
         createdAt: `${entry.date}T12:00:00Z`,
+        ...entry,
       })),
     }));
   }, { account: options.account ?? account, transactions: options.transactions ?? fixtures, monthlyPlans: options.monthlyPlans ?? [],
-    obligations: options.obligations ?? [], profile: options.profile ?? {} });
+    obligations: options.obligations ?? [], profile: options.profile ?? {}, liabilityAccounts: options.liabilityAccounts ?? [] });
   await page.goto(path);
 }
 
@@ -151,7 +151,8 @@ test("phone review lets an expense be categorized from Activity and reflected in
   await openWorkspace(page, "/?view=reviews&period=weekly#app");
   await page.getByRole("button", { name: "Review uncategorized (1)" }).click();
   const activity = page.getByRole("region", { name: "Activity view" });
-  await expect(activity.getByText("Feb 9, 2026 – Feb 15, 2026", { exact: true })).toBeVisible();
+  await expect(activity.getByRole("region", { name: "Search and filter transactions" })
+    .getByText("Feb 9, 2026 – Feb 15, 2026", { exact: true })).toBeVisible();
   const entry = activity.getByRole("listitem").filter({ hasText: "Bookstore" });
   await entry.getByText("Categorize", { exact: true }).click();
   await entry.getByRole("combobox", { name: "Expense category" }).selectOption("textbooks-school-supplies");
@@ -241,6 +242,137 @@ test("a statement purchase draft prefills the transaction and preserves an unrel
   await page.getByRole("link", { name: "Record", exact: true }).click();
   await expect(record.getByRole("textbox", { name: "Description", exact: true })).toHaveValue("Unfinished personal expense");
 });
+
+for (const width of [1280, 320]) {
+  test(`a student can link and review a partial cash reimbursement at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await openWorkspace(page, "/?view=activity#app");
+    await page.getByRole("button", { name: "Record money back for Campus Market" }).click();
+    const record = page.getByRole("region", { name: "Record view" });
+    await expect(record.getByRole("heading", { name: "Record money back" })).toBeVisible();
+    await expect(record.getByText(/Campus Market on Feb 9, 2026.*\$18.50 available/)).toBeVisible();
+    await expect(record.getByRole("combobox", { name: "Destination cash account" })).toHaveValue("cash");
+    await record.getByRole("combobox", { name: "Money-back type" }).selectOption("reimbursement");
+    await record.getByRole("textbox", { name: "Amount", exact: true }).fill("18.51");
+    await record.getByRole("button", { name: "Add to ledger" }).click();
+    await expect(record.getByRole("alert")).toContainText("$18.50 left to refund or reimburse");
+    await record.getByRole("textbox", { name: "Amount", exact: true }).fill("8.25");
+    await record.getByRole("button", { name: "Add to ledger" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Money-back entry saved." })).toBeVisible();
+    const activity = page.getByRole("region", { name: "Activity view" });
+    await activity.getByText("More filters", { exact: true }).click();
+    await activity.getByRole("combobox", { name: "Type", exact: true }).selectOption("purchase-return");
+    const item = activity.getByRole(width < 1024 ? "listitem" : "row").filter({ hasText: "Purchase reimbursement" });
+    await expect(item).toHaveCount(1);
+    await item.getByText("Details", { exact: true }).click();
+    await expect(item.getByText(/Original purchase: Campus Market/)).toBeVisible();
+    await item.getByRole("button", { name: "Edit", exact: true }).click();
+    await expect(record.getByRole("heading", { name: "Edit money back" })).toBeVisible();
+    await expect(record.getByRole("combobox", { name: "Money-back type" })).toHaveValue("reimbursement");
+    await record.getByRole("button", { name: "Update transaction" }).click();
+    await activity.getByRole("button", { name: "Clear filters" }).click();
+    await activity.getByRole("button", { name: "Record money back for Campus Market" }).click();
+    await expect(record.getByRole("combobox", { name: "Money-back type" })).toHaveValue("refund");
+    await record.getByRole("textbox", { name: "Description", exact: true }).fill("Market refund");
+    await record.getByRole("textbox", { name: "Amount", exact: true }).fill("5");
+    await record.getByRole("button", { name: "Add to ledger" }).click();
+    await expect(activity.getByRole("status").filter({ hasText: "Money-back entry saved." })).toBeVisible();
+    await activity.getByRole("button", { name: "View entry", exact: true }).click();
+    const exactResult = activity.getByRole("region", { name: "Transaction results" });
+    await expect(exactResult).toBeFocused();
+    await expect(exactResult.getByText("Market refund", { exact: true }).filter({ visible: true })).toBeVisible();
+    await expect(exactResult.getByText("Purchase reimbursement", { exact: true })).toHaveCount(0);
+    await page.goto("/?view=reviews&period=monthly#app");
+    const summary = page.getByRole("heading", { name: "Money back on purchases" });
+    await expect(summary).toBeVisible();
+    await expect(page.getByText("$17.25", { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  });
+
+  test(`a posted card refund matches a statement credit at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await openWorkspace(page, "/?view=activity#app", {
+      liabilityAccounts: [{ id: "card", name: "Student Card", type: "credit-card", openingBalance: 0, openingBalanceDate: "2026-02-01" }],
+      transactions: [{ ...fixtures[0], paymentAccountType: "liability", paymentAccountId: "card" }],
+    });
+    await page.getByRole("button", { name: "Record money back for Campus Market" }).click();
+    const record = page.getByRole("region", { name: "Record view" });
+    await expect(record.getByRole("combobox", { name: "Money-back type" })).toHaveValue("card-refund");
+    await expect(record.getByRole("textbox", { name: /^Original credit card/ })).toHaveValue("Student Card");
+    await record.getByRole("textbox", { name: "Description", exact: true }).fill("Campus Market return");
+    await record.getByRole("textbox", { name: "Amount", exact: true }).fill("8.25");
+    await record.getByRole("combobox", { name: /^Status/ }).selectOption("pending");
+    await record.getByRole("button", { name: "Add to ledger" }).click();
+    await page.getByRole("button", { name: "Mark posted: Campus Market return" }).click();
+    await expect(page.getByRole("status").filter({ hasText: /marked posted/ })).toHaveText("“Campus Market return” marked posted.");
+
+    await page.goto("/?view=accounts#app");
+    const accounts = page.getByRole("region", { name: "Accounts view" });
+    await expect(accounts.getByRole("article").filter({ hasText: "Campus Checking" })).toContainText("$250.00");
+    await expect(accounts.getByRole("article").filter({ hasText: "Student Card" })).toContainText("$10.25");
+    await page.getByText("Compare an account statement", { exact: true }).click();
+    await page.getByRole("combobox", { name: "Statement account" }).selectOption("liability:card");
+    const comparison = page.getByRole("form", { name: "Statement dates and balance" });
+    await comparison.getByRole("textbox", { name: /^Statement ending balance/ }).fill("10.25");
+    await comparison.getByRole("button", { name: "Compare balances" }).click();
+    const entry = page.getByRole("form", { name: "Add a statement entry" });
+    await entry.getByRole("combobox", { name: "Direction" }).selectOption("out");
+    await entry.getByRole("textbox", { name: "Entry description (optional)" }).fill("Campus Market return");
+    await entry.getByRole("textbox", { name: /^Entry amount/ }).fill("8.25");
+    await entry.getByRole("button", { name: "Add statement entry" }).click();
+    await expect(page.getByRole("heading", { name: "Ending balances match" })).toBeVisible();
+    await expect(page.getByText("All statement entries in this period are matched.")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  });
+
+  test(`a student can split an upfront purchase and track a partial reimbursement at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await openWorkspace(page, "/?view=record#app", { transactions: [] });
+    const record = page.getByRole("region", { name: "Record view" });
+    await record.getByRole("textbox", { name: "Description", exact: true }).fill("Groceries for the apartment");
+    await record.getByRole("textbox", { name: "Amount", exact: true }).fill("48");
+    await record.getByText(/^Purchase details/).click();
+    await record.getByText("Split with others", { exact: true }).click();
+    for (const [index, name, amount] of [[1, "Sam", "15"], [2, "Jo", "20"]]) {
+      await record.getByRole("button", { name: "Add person", exact: true }).click();
+      await record.getByRole("textbox", { name: `Person ${index}`, exact: true }).fill(name);
+      await record.getByRole("textbox", { name: `Share for person ${index}`, exact: true }).fill(amount);
+    }
+    await expect(record.getByText("Your share before refunds · $13.00")).toBeVisible();
+    await record.getByRole("button", { name: "Add to ledger", exact: true }).click();
+    await expect(record.getByText("Transaction added to the ledger.")).toBeVisible();
+    await page.getByRole("link", { name: "Activity", exact: true }).click();
+    const activity = page.getByRole("region", { name: "Activity view" });
+    await expect(activity.getByText(/\$35.00 still owed to you/)).toBeVisible();
+    await activity.getByRole("button", { name: "Show shared purchases" }).click();
+    const purchase = activity.getByRole(width < 1024 ? "listitem" : "row").filter({ hasText: "Groceries for the apartment" });
+    await purchase.getByText("Split details · $35.00 owed", { exact: true }).click();
+    await expect(purchase.getByText(/Sam.*\$15.00 owed/)).toBeVisible();
+    await purchase.getByRole("button", { name: "Record money back for Groceries for the apartment" }).click();
+    await expect(record.getByRole("combobox", { name: "Money-back type" })).toHaveValue("reimbursement");
+    await expect(record.getByText(/\$35.00 available to reimburse/)).toBeVisible();
+    const sender = record.getByRole("combobox", { name: "Reimbursed by" });
+    await sender.selectOption({ label: "Sam · $15.00 left to record" });
+    await expect(record.getByText(/\$15.00 available to reimburse/)).toBeVisible();
+    await record.getByRole("textbox", { name: "Amount", exact: true }).fill("6");
+    await record.getByRole("combobox", { name: /^Status/ }).selectOption("pending");
+    await record.getByRole("button", { name: "Add to ledger", exact: true }).click();
+    await expect(activity.getByText(/\$35.00 still owed to you/)).toBeVisible();
+    await purchase.getByText("Split details · $35.00 owed", { exact: true }).click();
+    await expect(purchase.getByText("$6.00 pending", { exact: true })).toBeVisible();
+    await activity.getByRole("button", { name: "View entry", exact: true }).click();
+    await expect(activity.getByRole("region", { name: "Transaction results" })).toBeFocused();
+    await activity.getByRole("button", { name: "Mark posted: Groceries for the apartment" }).click();
+    await expect(activity.getByRole("status").filter({ hasText: /marked posted/ })).toHaveText("“Groceries for the apartment” marked posted.");
+    await page.reload();
+    await expect(activity.getByText(/\$29.00 still owed to you/)).toBeVisible();
+    await activity.getByRole("button", { name: "Show shared purchases" }).click();
+    await purchase.getByText("Split details · $29.00 owed", { exact: true }).click();
+    await expect(purchase.getByText(/Sam.*\$9.00 owed/)).toBeVisible();
+    await expect(purchase.getByText(/Jo.*\$20.00 owed/)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  });
+}
 
 test("statement CSV rows can be matched to posted activity from a nearby date", async ({ page }) => {
   await openWorkspace(page, "/?view=accounts#app");

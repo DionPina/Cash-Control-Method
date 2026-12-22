@@ -63,6 +63,7 @@ export const EXPENSE_CATEGORIES: Array<{ value: ExpenseCategory; label: string }
 ];
 
 export const TRANSACTION_TYPE_LABELS: Record<TransactionType, string> = {
+  "card-refund": "Card refund",
   income: "Income or funding",
   expense: "Expense",
   borrowing: "Borrowing",

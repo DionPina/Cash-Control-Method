@@ -83,13 +83,17 @@ function mapMoneyFields(data: Record<string, unknown>, convert: (amount: number)
     ? data[key].map((record: unknown) => fields(record, names))
     : data[key];
   const plans = list("monthlyPlans", ["expectedIncome", "plannedDebtPayment", "plannedSavings", "safetyBuffer"]);
+  const transactions = list("transactions", ["amount", "principalAmount", "interestAmount", "purchasePrincipalAmount"]);
   return {
     ...data,
     profile: fields(data.profile, ["nextIncomeAmount"]),
     assetAccounts: list("assetAccounts", ["openingBalance"]),
     liabilityAccounts: list("liabilityAccounts", ["openingBalance", "minimumPayment"]),
     mealPlanAccounts: list("mealPlanAccounts", ["openingBalance", "semesterCost"]),
-    transactions: list("transactions", ["amount", "principalAmount", "interestAmount", "purchasePrincipalAmount"]),
+    transactions: Array.isArray(transactions) ? transactions.map((transaction: unknown) => {
+      if (!isRecord(transaction) || !Array.isArray(transaction.shares)) return transaction;
+      return { ...transaction, shares: transaction.shares.map((share: unknown) => fields(share, ["amount"])) };
+    }) : transactions,
     obligations: list("obligations", ["amount"]),
     goals: list("goals", ["targetAmount", "currentAmount", "monthlyContribution"]),
     monthlyPlans: Array.isArray(plans) ? plans.map((plan: unknown) => {
@@ -256,14 +260,26 @@ function isTransaction(value: unknown, assetIds: Set<unknown>, liabilityIds: Set
   if (!isRecord(value) || !isText(value.id) || !isDate(value.date) || !isText(value.description) ||
     !isPositiveMoney(value.amount) || !["posted", "pending"].includes(String(value.status)) ||
     !isText(value.createdAt) || !(value.note === undefined || typeof value.note === "string")) return false;
-  if (value.type === "income") return assetIds.has(value.destinationAssetAccountId) && hasValue(INCOME_CATEGORIES, value.category);
+  if (value.type !== "expense" && value.shares !== undefined) return false;
+  if (value.type === "income") {
+    const link = value.purchaseReturn;
+    return assetIds.has(value.destinationAssetAccountId) && hasValue(INCOME_CATEGORIES, value.category) &&
+      (link === undefined || (value.category === "refund" && isRecord(link) && isText(link.expenseId) &&
+        (link.kind === "refund" || link.kind === "reimbursement") &&
+        (link.shareId === undefined || (link.kind === "reimbursement" && isText(link.shareId)))));
+  }
+  if (value.purchaseReturn !== undefined) return false;
+  if (value.type === "card-refund") return isText(value.expenseId) && liabilityIds.has(value.liabilityAccountId);
   if (value.type === "expense") {
     const accountExists = value.paymentAccountType === "asset"
       ? assetIds.has(value.paymentAccountId)
       : value.paymentAccountType === "liability" && liabilityIds.has(value.paymentAccountId);
     const link = value.billPayment;
+    const shares = value.shares;
     return accountExists && hasValue(EXPENSE_CATEGORIES, value.category) &&
-      (link === undefined || (isRecord(link) && isText(link.obligationId) && isBillMonth(link.month)));
+      (link === undefined || (isRecord(link) && isText(link.obligationId) && isBillMonth(link.month))) &&
+      (shares === undefined || (Array.isArray(shares) && shares.every((share: unknown) =>
+        isRecord(share) && isText(share.id) && isText(share.name) && isPositiveMoney(share.amount))));
   }
   if (value.type === "borrowing") return assetIds.has(value.destinationAssetAccountId) && liabilityIds.has(value.liabilityAccountId);
   if (value.type === "debt-payment") return assetIds.has(value.cashAccountId) && liabilityIds.has(value.liabilityAccountId) &&

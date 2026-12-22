@@ -9,6 +9,7 @@ import {
 } from "./engine.ts";
 import { parsePositiveAmount, toCents } from "./format.ts";
 import type { AccountingData, Transaction, TransactionType } from "./types.ts";
+import { purchaseReturnExpenseId } from "./validation.ts";
 
 export type TransactionScope = "all" | "posted" | "pending" | "uncategorized";
 export type TransactionSort = "newest" | "oldest" | "highest" | "lowest";
@@ -19,10 +20,11 @@ export type TransactionFilters = {
   endDate: string;
   account: string;
   category: string;
-  type: "" | TransactionType;
+  type: "" | Exclude<TransactionType, "card-refund"> | "purchase-return" | "shared-expense";
   scope: TransactionScope;
   sort: TransactionSort;
   statementTransactionIds?: string[];
+  focusTransactionId?: string;
 };
 
 export const DEFAULT_TRANSACTION_FILTERS: TransactionFilters = {
@@ -36,8 +38,14 @@ export const DEFAULT_TRANSACTION_FILTERS: TransactionFilters = {
   sort: "newest",
 };
 
+export function transactionTypeLabel(transaction: Transaction): string {
+  const kind = transaction.type === "income" ? transaction.purchaseReturn?.kind : undefined;
+  if (kind) return kind === "refund" ? "Purchase refund" : "Purchase reimbursement";
+  return TRANSACTION_TYPE_LABELS[transaction.type];
+}
+
 export function transactionCategoryLabel(transaction: Transaction): string {
-  if (transaction.type === "income") return getLabel(INCOME_CATEGORIES, transaction.category);
+  if (transaction.type === "income") return transaction.purchaseReturn ? "" : getLabel(INCOME_CATEGORIES, transaction.category);
   if (transaction.type === "expense" || transaction.type === "meal-plan-use") return getLabel(EXPENSE_CATEGORIES, transaction.category);
   if (transaction.type === "debt-payment" && transaction.interestAmount > 0) return "Interest";
   return "";
@@ -72,9 +80,13 @@ export function searchTransactions(data: AccountingData, filters: TransactionFil
   });
   const rows = sortTransactionsNewestFirst(data.transactions).filter((transaction) => {
     if (selectedIds && !selectedIds.has(transaction.id)) return false;
+    if (filters.focusTransactionId && transaction.id !== filters.focusTransactionId) return false;
     if (filters.startDate && transaction.date < filters.startDate) return false;
     if (filters.endDate && transaction.date > filters.endDate) return false;
-    if (filters.type && transaction.type !== filters.type) return false;
+    const type = purchaseReturnExpenseId(transaction) ? "purchase-return" : transaction.type;
+    if (filters.type === "shared-expense") {
+      if (transaction.type !== "expense" || !transaction.shares?.length) return false;
+    } else if (filters.type && type !== filters.type) return false;
     if (filters.scope === "pending" || filters.scope === "posted") {
       if (transaction.status !== filters.scope) return false;
     }
@@ -93,8 +105,9 @@ export function searchTransactions(data: AccountingData, filters: TransactionFil
     if (terms.length === 0) return true;
     const searchText = normalizeSearch([
       transaction.description, transaction.note, transaction.status, transaction.date, formatDate(transaction.date),
-      TRANSACTION_TYPE_LABELS[transaction.type], accountNameForTransaction(transaction, data),
+      transactionTypeLabel(transaction), accountNameForTransaction(transaction, data),
       transactionCategoryLabel(transaction), transactionBillLabel(transaction, data),
+      transaction.type === "expense" ? transaction.shares?.map((share) => share.name).join(" ") : "",
     ].join(" "));
     const amount = toCents(transaction.amount);
     return terms.every((term) => term.cents === amount || (term.text !== null && searchText.includes(term.text)));

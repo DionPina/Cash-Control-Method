@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 
-import { EXPENSE_CATEGORIES, TRANSACTION_TYPE_LABELS, getLabel } from "@/lib/accounting/constants";
+import { EXPENSE_CATEGORIES, getLabel } from "@/lib/accounting/constants";
 import { addDays, formatDate, formatMonth, isValidIsoDate, shiftMonth, startOfWeek, todayIso } from "@/lib/accounting/dates";
 import { accountNameForTransaction } from "@/lib/accounting/engine";
 import { formatCurrency, formatSignedCurrency, toCents } from "@/lib/accounting/format";
@@ -10,7 +10,7 @@ import { isBillMonth } from "@/lib/accounting/obligations";
 import { budgetAmountForWeek, budgetVariances, planForMonth } from "@/lib/accounting/planning";
 import { comparePreviousMonth, generateMonthlyReport, generatePeriodReport, generateWeeklyReport, groupIncomeAndFunding } from "@/lib/accounting/reports";
 import { reviewTotals } from "@/lib/accounting/reviewSnapshots";
-import type { TransactionScope } from "@/lib/accounting/transactionSearch";
+import { transactionTypeLabel, type TransactionScope } from "@/lib/accounting/transactionSearch";
 import type { AccountingData, ExpenseBreakdownItem, PeriodReport, ReviewSnapshot } from "@/lib/accounting/types";
 
 import type { PlanTarget } from "./planNavigation";
@@ -80,7 +80,8 @@ function DailyReview({ data, report, date, onDate, onShowTransactions }: { data:
   return <div className="space-y-6">
     <PeriodNavigator title={formatDate(date)} input={<TextInput aria-label="Choose a day" type="date" value={date} onChange={(event) => onDate(event.target.value)} />} onPrevious={() => onDate(addDays(date, -1))} onNext={() => onDate(addDays(date, 1))} />
     <section className="rounded-[2rem] bg-[#020b24] p-6 text-white sm:p-8"><p className="text-xs font-semibold uppercase tracking-[0.2em] text-sky-300">Today in one sentence</p><h3 className="mt-3 max-w-3xl text-2xl font-semibold leading-snug sm:text-3xl">{summary}</h3></section>
-    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><Metric label="Spent today" value={report.totalExpensesIncurred} /><Metric label="Cash used today" value={report.cashExpensesPaid + report.debtPayments + report.mealPlanFundingCash} /><Metric label="External cash received" value={report.incomeFunding + report.borrowedFunds} /><Metric label="Pending today" value={pending.length} count /></div>
+    <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><Metric label="Spent today" value={report.totalExpensesIncurred} /><Metric label="Cash used today" value={report.cashExpensesPaid + report.debtPayments + report.mealPlanFundingCash} /><Metric label="External cash received" value={report.incomeFunding + report.borrowedFunds + report.purchaseReturnsReceived} /><Metric label="Pending today" value={pending.length} count /></div>
+    <PurchaseReturnsSummary report={report} />
     <div className="grid gap-6 lg:grid-cols-2"><SectionCard><SectionHeading eyebrow="Weekly pace" title="Food spending that moves quickly" /><div className="mt-5 space-y-3"><PaceRow label="Groceries" actual={groceries} planned={groceryPlan} /><PaceRow label="Dining out" actual={dining} planned={diningPlan} /></div></SectionCard><SectionCard><SectionHeading eyebrow="Today’s detail" title="What needs attention" />{report.transactions.length === 0 && pending.length === 0 ? <div className="mt-5"><EmptyState title="Nothing to review" description="Today’s posted and pending activity will appear here." /></div> : <ul className="mt-5 space-y-2"><li className="rounded-xl bg-white px-4 py-3 text-sm text-slate-700">{report.transactions.length} posted entr{report.transactions.length === 1 ? "y" : "ies"}</li><li className="rounded-xl bg-white px-4 py-3 text-sm text-slate-700">{pending.length} pending item{pending.length === 1 ? "" : "s"}</li><li className="rounded-xl bg-white px-4 py-3 text-sm text-slate-700">{report.uncategorizedCount} needing a category</li></ul>}</SectionCard></div>
     <ActivityDetails data={data} report={report} />
     <ReviewLinks report={report} pending={pending.length} onShowTransactions={onShowTransactions} />
@@ -136,7 +137,8 @@ function WeeklyReview({ data, report, today, weekDate, onDate, onShowTransaction
       </div>
     </SectionCard>
     <section className="rounded-[2rem] bg-[#020b24] p-6 text-white sm:p-8"><p className="text-xs font-semibold uppercase tracking-[0.2em] text-sky-300">Week at a glance</p><h3 className="mt-3 max-w-3xl text-2xl font-semibold leading-snug sm:text-3xl">{summary}</h3></section>
-    <div className="grid gap-4 sm:grid-cols-3"><Metric label="Cash at week end" value={report.endingPosition.totalCash} /><Metric label="External cash received" value={report.incomeFunding + report.borrowedFunds} /><Metric label="Money spent" value={report.totalExpensesIncurred} /></div>
+    <div className="grid gap-4 sm:grid-cols-3"><Metric label="Cash at week end" value={report.endingPosition.totalCash} /><Metric label="External cash received" value={report.incomeFunding + report.borrowedFunds + report.purchaseReturnsReceived} /><Metric label="Money spent" value={report.totalExpensesIncurred} /></div>
+    <PurchaseReturnsSummary report={report} />
     <CashMovement report={report} periodLabel="week" />
     <FinancialPositionChange report={report} periodLabel="week" />
     <div className="grid gap-6 lg:grid-cols-2">
@@ -185,6 +187,7 @@ function MonthlyReview({ data, report: fullMonth, month, today, onMonth, onOpenP
     <section className="rounded-[2rem] bg-[#020b24] p-6 text-white sm:p-8"><p className="text-xs font-semibold uppercase tracking-[0.2em] text-sky-300">{inProgress ? `Month to date through ${formatDate(today)}` : "Month at a glance"}</p><h3 className="mt-3 max-w-4xl text-2xl font-semibold leading-snug sm:text-3xl">{story}</h3></section>
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5"><Metric label={inProgress ? "Cash to date" : "Ending cash"} value={report.endingPosition.totalCash} /><Metric label="Meal-plan value" value={report.endingPosition.totalRestricted ?? 0} /><Metric label="Total expenses" value={report.totalExpensesIncurred} /><Metric label={inProgress ? "Debt to date" : "Ending debt"} value={report.endingPosition.totalLiabilities} /><Metric label="Net position" value={report.endingPosition.netFinancialPosition} /></div>
 
+    <PurchaseReturnsSummary report={report} />
     <MonthChange comparison={comparison} />
     <CashMovement report={report} periodLabel="month" />
     <FinancialPositionChange report={report} periodLabel="month" />
@@ -327,14 +330,42 @@ function Metric({ label, value, count = false }: { label: string; value: number;
 function FlowStep({ label, value, plus = false, minus = false }: { label: string; value: number; plus?: boolean; minus?: boolean }) { return <div className="rounded-2xl bg-white p-4"><p className="text-xs text-slate-500">{plus ? "+ " : minus ? "− " : ""}{label}</p><p className="mt-1 font-semibold text-[#020b24]">{formatCurrency(value)}</p></div>; }
 function MoneyRow({ label, value }: { label: string; value: number }) { return <div className="flex items-center justify-between gap-4 rounded-xl bg-white px-4 py-3 text-sm"><dt className="text-slate-600">{label}</dt><dd className="font-semibold text-[#020b24]">{formatCurrency(value)}</dd></div>; }
 
+function PurchaseReturnsSummary({ report }: { report: PeriodReport }) {
+  if (!report.purchaseReturnsReceived && !report.cardRefundsReceived) return null;
+  const netCents = toCents(report.totalExpensesIncurred) - toCents(report.purchaseReturnsReceived) - toCents(report.cardRefundsReceived);
+  return <SectionCard>
+    <SectionHeading title="Money back on purchases" description="Refunds and reimbursements appear when they post. Spending by category uses the original purchase dates and amounts." />
+    <dl className="mt-4 space-y-2">
+      {report.purchaseReturnsReceived > 0 && <MoneyRow label="Refunds and reimbursements received in cash" value={report.purchaseReturnsReceived} />}
+      {report.cardRefundsReceived > 0 && <MoneyRow label="Refunds credited to cards" value={report.cardRefundsReceived} />}
+      <MoneyRow label="Spending after money back this period" value={netCents / 100} />
+    </dl>
+  </SectionCard>;
+}
+
 function CashMovement({ report, periodLabel }: { report: PeriodReport; periodLabel: string }) {
-  const cashInflows = report.incomeFunding + report.borrowedFunds;
+  const cashInflows = report.incomeFunding + report.borrowedFunds + report.purchaseReturnsReceived;
   const cashOutflows = report.cashExpensesPaid + report.mealPlanFundingCash + report.debtPayments;
   return <SectionCard><SectionHeading eyebrow="Cash movement" title={`How cash changed this ${periodLabel}`} description="Internal transfers move cash between your accounts but do not change total cash. Expenses can differ from cash outflows when a purchase uses credit or meal-plan value." /><div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-6"><FlowStep label="Starting cash" value={report.beginningPosition.totalCash} /><FlowStep label="Cash inflows" value={cashInflows} plus /><FlowStep label="Cash outflows" value={cashOutflows} minus /><FlowStep label="Internal transfers" value={report.transfersOut} /><FlowStep label="Expenses incurred" value={report.totalExpensesIncurred} /><FlowStep label="Ending cash" value={report.endingPosition.totalCash} /></div></SectionCard>;
 }
 
 function FinancialPositionChange({ report, periodLabel }: { report: PeriodReport; periodLabel: string }) {
-  return <SectionCard><SectionHeading eyebrow="Financial position" title={`What changed this ${periodLabel}`} description="This view connects what you own, what you owe, and the resulting net position." /><div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><FlowStep label="Assets at start" value={report.beginningPosition.totalCash + (report.beginningPosition.totalRestricted ?? 0)} /><FlowStep label="Assets at end" value={report.endingPosition.totalCash + (report.endingPosition.totalRestricted ?? 0)} /><FlowStep label="Liability change" value={report.liabilityChange} /><FlowStep label="Net-position change" value={report.netPositionChange} /></div><p className="mt-4 rounded-2xl bg-sky-50 p-4 text-sm leading-6 text-slate-700">You ended with {formatCurrency(report.endingPosition.totalCash)} in spendable cash, {formatCurrency(report.endingPosition.totalRestricted ?? 0)} in restricted value, and {formatCurrency(report.endingPosition.totalLiabilities)} owed. Your net financial position {report.netPositionChange >= 0 ? "improved" : "declined"} by {formatCurrency(Math.abs(report.netPositionChange))}.</p></SectionCard>;
+  const start = report.beginningPosition;
+  const end = report.endingPosition;
+  return <SectionCard>
+    <SectionHeading eyebrow="Financial position" title={`What changed this ${periodLabel}`} description="This view connects what you own, what you owe, and the resulting net position." />
+    <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <FlowStep label="Assets at start" value={start.totalCash + (start.totalRestricted ?? 0) + start.totalCardCredit} />
+      <FlowStep label="Assets at end" value={end.totalCash + (end.totalRestricted ?? 0) + end.totalCardCredit} />
+      <FlowStep label="Liability change" value={report.liabilityChange} />
+      <FlowStep label="Net-position change" value={report.netPositionChange} />
+    </div>
+    <p className="mt-4 rounded-2xl bg-sky-50 p-4 text-sm leading-6 text-slate-700">
+      You ended with {formatCurrency(end.totalCash)} in cash, {formatCurrency(end.totalRestricted ?? 0)} in restricted value{end.totalCardCredit > 0 &&
+        `, ${formatCurrency(end.totalCardCredit)} in credit on your cards`}, and {formatCurrency(end.totalLiabilities)} owed.
+      {` Your net financial position ${report.netPositionChange >= 0 ? "improved" : "declined"} by ${formatCurrency(Math.abs(report.netPositionChange))}.`}
+    </p>
+  </SectionCard>;
 }
 
 function CategoryBars({ breakdown }: { breakdown: ExpenseBreakdownItem[] }) {
@@ -356,7 +387,7 @@ function ActivityDetails({ data, report }: { data: AccountingData; report: Perio
               <span className="col-span-2 text-xs text-slate-600 sm:col-span-1 sm:text-sm">{formatDate(transaction.date)}</span>
               <div className="min-w-0">
                 <p className="wrap-anywhere font-semibold text-slate-950">{transaction.description}</p>
-                <p className="text-xs text-slate-600">{TRANSACTION_TYPE_LABELS[transaction.type]}</p>
+                <p className="text-xs text-slate-600">{transactionTypeLabel(transaction)}</p>
               </div>
               <p className="wrap-anywhere text-xs text-slate-600 max-sm:col-start-1 max-sm:row-start-3 sm:text-sm">{accountNameForTransaction(transaction, data)}</p>
               <p className="text-right font-semibold tabular-nums text-slate-950 max-sm:col-start-2 max-sm:row-start-2">{formatCurrency(transaction.amount)}</p>

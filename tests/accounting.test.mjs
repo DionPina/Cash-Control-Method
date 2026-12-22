@@ -28,6 +28,8 @@ import {
 } from "../lib/accounting/persistence.ts";
 import { buildOnboardingData } from "../lib/accounting/onboarding.ts";
 import { createSampleData } from "../lib/accounting/sampleData.ts";
+import { billOccurrences } from "../lib/accounting/obligations.ts";
+import { indexReimbursements, summarizeExpenseShares } from "../lib/accounting/sharedExpenses.ts";
 import { parseNonNegativeAmount, parsePositiveAmount } from "../lib/accounting/format.ts";
 import {
   validateAssetAccount,
@@ -62,6 +64,108 @@ const loan = {
   openingBalance: 2_000,
   openingBalanceDate: "2026-01-01",
 };
+
+test("a posted merchant refund reopens the linked bill without counting a pending refund or personal reimbursement", () => {
+  const bill = { id: "phone", name: "Phone", amount: 100, dueDay: 18, firstMonth: "2026-01", category: "phone-internet" };
+  const payment = { id: "paid-phone", type: "expense", date: "2026-01-11", createdAt: "2026-01-11T12:00:00Z", description: "Phone payment",
+    amount: 100, status: "posted", category: bill.category, paymentAccountType: "asset", paymentAccountId: checking.id,
+    billPayment: { obligationId: bill.id, month: "2026-01" } };
+  const refund = { id: "refund", type: "income", date: "2026-01-13", createdAt: "2026-01-13T12:00:00Z", description: "Phone refund",
+    amount: 25, status: "posted", destinationAssetAccountId: checking.id, category: "refund",
+    purchaseReturn: { expenseId: payment.id, kind: "refund" } };
+  const pending = { ...refund, id: "pending", amount: 15, status: "pending" };
+  const reimbursement = { ...refund, id: "reimbursement", amount: 20, purchaseReturn: { expenseId: payment.id, kind: "reimbursement" } };
+  const data = { version: 1, assetAccounts: [checking], liabilityAccounts: [], obligations: [bill], transactions: [payment, refund, pending, reimbursement] };
+  assert.equal(billOccurrences(data, "2026-01-12", "2026-01-18")[0].remaining, 0);
+  assert.equal(billOccurrences(data, "2026-01-14", "2026-01-18")[0].toReserve, 25);
+  const cardPayment = { ...payment, paymentAccountType: "liability", paymentAccountId: card.id };
+  const cardRefund = { ...refund, type: "card-refund", purchaseReturn: undefined, expenseId: payment.id, liabilityAccountId: card.id };
+  assert.equal(billOccurrences({ ...data, liabilityAccounts: [card], transactions: [cardPayment, cardRefund] }, "2026-01-14", "2026-01-18")[0].remaining, 25);
+});
+
+test("shared expenses preserve the full cash outflow and reconcile individual reimbursements", () => {
+  const shares = [{ id: "sam", name: "Sam", amount: 15.15 }, { id: "jo", name: "Jo", amount: 20.20 }];
+  const purchase = { id: "group", type: "expense", description: "Group outing", date: "2026-01-10", amount: 55.55,
+    status: "posted", createdAt: "2026-01-10T12:00:00Z", paymentAccountType: "asset", paymentAccountId: checking.id,
+    category: "entertainment", shares };
+  const receipt = { id: "jo-receipt", type: "income", description: "Jo’s reimbursement", date: "2026-01-12", amount: 10.10,
+    status: "posted", createdAt: "2026-01-12T12:00:00Z", destinationAssetAccountId: checking.id, category: "refund",
+    purchaseReturn: { expenseId: purchase.id, kind: "reimbursement", shareId: "jo" } };
+  const pending = { ...receipt, id: "sam-receipt", amount: 5.05, status: "pending", purchaseReturn: { ...receipt.purchaseReturn, shareId: "sam" } };
+  const earlier = { ...receipt, id: "earlier", amount: 2.02, purchaseReturn: { expenseId: purchase.id, kind: "reimbursement" } };
+  const data = { version: 1, assetAccounts: [checking], liabilityAccounts: [], transactions: [purchase, receipt, pending, earlier] };
+  const backup = createAccountingBackup(data);
+  assert.equal(backup.data.transactions[0].shares[0].amount, 1515);
+  const restored = parseAccountingBackup(backup);
+  assert.equal(restored.ok, true);
+  assert.deepEqual(restored.data.transactions[0].shares, shares);
+  const summary = summarizeExpenseShares(shares, indexReimbursements(restored.data.transactions, receipt.date).get(purchase.id));
+  assert.equal(summary.outstandingCents, 2323);
+  assert.equal(summary.people[0].pendingCents, 505);
+  assert.equal(summary.people[1].outstandingCents, 1010);
+  const report = generateMonthlyReport(restored.data, receipt.date);
+  assert.equal(report.cashExpensesPaid, 55.55);
+  assert.equal(report.endingPosition.totalCash, 956.57);
+  assert.equal(report.incomeFunding, 0);
+  assert.match(migrateAndValidate({ ...data, transactions: [purchase, receipt, { ...pending, amount: 15.16 }] }).error, /Sam’s remaining share/);
+  assert.match(migrateAndValidate({ ...data, transactions: [{ ...purchase, shares: [shares[0]] }, receipt] }).error, /keep the share for this reimbursement/i);
+  const oversizedRefund = { ...receipt, id: "refund", amount: 20.21, purchaseReturn: { expenseId: purchase.id, kind: "refund" } };
+  assert.match(migrateAndValidate({ ...data, transactions: [purchase, receipt, oversizedRefund] }).error, /shared amounts|other shares/);
+});
+
+test("linked cash returns post on receipt, survive backups, and stay out of income and funding", () => {
+  const purchase = { id: "purchase", type: "expense", description: "Textbook", date: "2026-01-31", amount: 100.01,
+    status: "posted", createdAt: "2026-01-31T12:00:00Z", paymentAccountType: "asset", paymentAccountId: "checking", category: "textbooks-school-supplies" };
+  const refund = { id: "receipt", type: "income", description: "Textbook return", date: "2026-02-02", amount: 60.01,
+    status: "posted", createdAt: "2026-02-02T12:00:00Z", destinationAssetAccountId: "checking", category: "refund",
+    purchaseReturn: { expenseId: purchase.id, kind: "refund" } };
+  const pending = { ...refund, id: "pending", amount: 40, status: "pending", purchaseReturn: { expenseId: purchase.id, kind: "reimbursement" } };
+  const data = { version: 1, assetAccounts: [checking], liabilityAccounts: [], transactions: [purchase, refund, pending] };
+  const backup = parseAccountingBackup(createAccountingBackup(data));
+  assert.equal(backup.ok, true);
+  assert.deepEqual(backup.data.transactions[1].purchaseReturn, refund.purchaseReturn);
+  const january = generateMonthlyReport(data, purchase.date);
+  const february = generateMonthlyReport(data, refund.date);
+  assert.equal(january.totalExpensesIncurred, 100.01);
+  assert.equal(january.purchaseReturnsReceived, 0);
+  assert.equal(february.purchaseReturnsReceived, 60.01);
+  assert.equal(february.endingPosition.totalCash, 960);
+  assert.equal(february.incomeFunding, 0);
+  assert.equal(groupIncomeAndFunding(february).refundsOther, 0);
+  assert.match(migrateAndValidate({ ...data, transactions: [purchase, refund, { ...pending, amount: 40.01 }] }).error, /left to refund or reimburse/);
+  assert.match(migrateAndValidate({ ...data, transactions: [refund] }).error, /original posted purchase/);
+  assert.match(migrateAndValidate({ ...data, transactions: [{ ...purchase, status: "pending" }, refund] }).error, /original posted purchase/);
+  assert.match(migrateAndValidate({ ...data, transactions: [purchase, { ...refund, date: "2026-01-30" }] }).error, /before the original purchase/);
+});
+
+test("a card refund releases only its card reserve and can offset future card purchases", () => {
+  const originalCard = { ...card, openingBalance: 0 };
+  const purchase = { id: "purchase", type: "expense", description: "Textbook", date: "2026-01-10", amount: 100,
+    status: "posted", createdAt: "2026-01-10T12:00:00Z", paymentAccountType: "liability", paymentAccountId: card.id, category: "textbooks-school-supplies" };
+  const refund = { id: "card-credit", type: "card-refund", description: "Book refund", date: "2026-01-12", amount: 30.10,
+    status: "posted", createdAt: "2026-01-12T12:00:00Z", expenseId: purchase.id, liabilityAccountId: card.id };
+  const payment = { id: "payoff", type: "debt-payment", description: "Paid original card statement", date: "2026-01-15", amount: 100,
+    status: "posted", createdAt: "2026-01-15T12:00:00Z", cashAccountId: checking.id, liabilityAccountId: card.id, principalAmount: 100, interestAmount: 0 };
+  const data = { version: 1, assetAccounts: [checking], liabilityAccounts: [originalCard, loan], transactions: [purchase, refund, payment] };
+  assert.equal(calculateLiabilityReserves(data, refund.date).cardPaymentReserve, 69.90);
+  assert.equal(calculateLiabilityReserves({ ...data, transactions: [purchase, { ...refund, status: "pending" }] }, refund.date).cardPaymentReserve, 100);
+  const report = generateMonthlyReport(data, "2026-01-15");
+  assert.equal(report.endingPosition.totalCash, 900);
+  assert.equal(report.endingPosition.totalLiabilities, 2000);
+  assert.equal(report.endingPosition.totalCardCredit, 30.10);
+  assert.equal(report.endingPosition.netFinancialPosition, -1069.90);
+  assert.equal(report.cardRefundsReceived, 30.10);
+  assert.equal(report.purchaseReturnsReceived, 0);
+  assert.equal(report.incomeFunding, 0);
+  const nextPurchase = { ...purchase, id: "next", date: "2026-02-01", amount: 40.25 };
+  const restored = parseAccountingBackup(createAccountingBackup({ ...data, transactions: [...data.transactions, nextPurchase] }));
+  assert.equal(restored.ok, true);
+  assert.equal(calculateLiabilityReserves(restored.data, nextPurchase.date).cardPaymentReserve, 10.15);
+  assert.match(migrateAndValidate({ ...data, transactions: [purchase, { ...refund, liabilityAccountId: loan.id }] }).error, /credit card used for the original/);
+  const cashReturn = { ...refund, id: "cash-receipt", type: "income", amount: 70, category: "refund", destinationAssetAccountId: checking.id,
+    purchaseReturn: { expenseId: purchase.id, kind: "reimbursement" } };
+  assert.match(migrateAndValidate({ ...data, transactions: [purchase, refund, cashReturn] }).error, /left to refund or reimburse/);
+});
 
 const transactions = [
   {

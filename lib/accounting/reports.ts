@@ -1,7 +1,7 @@
 import { EXPENSE_CATEGORIES, getLabel } from "./constants.ts";
 import { addDays, endOfMonth, endOfWeek, shiftMonth, startOfMonth, startOfWeek } from "./dates.ts";
 import { calculateFinancialPosition } from "./engine.ts";
-import { formatCurrency } from "./format.ts";
+import { formatCurrency, toCents } from "./format.ts";
 import type {
   AccountingData,
   ExpenseBreakdownItem,
@@ -126,9 +126,17 @@ export function generatePeriodReport(
     : null;
 
   const incomeFunding = transactions.reduce(
-    (sum, transaction) => sum + (transaction.type === "income" ? transaction.amount : 0),
+    (sum, transaction) => sum + (transaction.type === "income" && !transaction.purchaseReturn ? transaction.amount : 0),
     0,
   );
+  const purchaseReturnsReceived = transactions.reduce(
+    (sum, transaction) => sum + (transaction.type === "income" && transaction.purchaseReturn ? toCents(transaction.amount) : 0),
+    0,
+  ) / 100;
+  const cardRefundsReceived = transactions.reduce(
+    (sum, transaction) => sum + (transaction.type === "card-refund" ? toCents(transaction.amount) : 0),
+    0,
+  ) / 100;
   const borrowedFunds = transactions.reduce(
     (sum, transaction) => sum + (transaction.type === "borrowing" ? transaction.amount : 0),
     0,
@@ -191,6 +199,8 @@ export function generatePeriodReport(
     endingPosition,
     transactions,
     incomeFunding,
+    purchaseReturnsReceived,
+    cardRefundsReceived,
     borrowedFunds,
     cashExpensesPaid,
     mealPlanFundingCash,
@@ -272,7 +282,7 @@ export function groupIncomeAndFunding(report: PeriodReport): IncomeFundingGroups
   };
 
   for (const transaction of report.transactions) {
-    if (transaction.type !== "income") continue;
+    if (transaction.type !== "income" || transaction.purchaseReturn) continue;
     const category: IncomeCategory = transaction.category;
     if (["wages-salary", "tips", "gig-work", "internship-income"].includes(category)) {
       groups.earnedIncome += transaction.amount;

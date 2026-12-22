@@ -18,6 +18,7 @@ export type TransactionStatus = "posted" | "pending";
 export type TransactionType =
   | "income"
   | "expense"
+  | "card-refund"
   | "borrowing"
   | "debt-payment"
   | "transfer"
@@ -102,11 +103,20 @@ type BaseTransaction = {
   createdAt: string;
 };
 
+export type PurchaseReturn = {
+  expenseId: string;
+  kind: "refund" | "reimbursement";
+  shareId?: string;
+};
+
 export type IncomeTransaction = BaseTransaction & {
   type: "income";
   destinationAssetAccountId: string;
   category: IncomeCategory;
+  purchaseReturn?: PurchaseReturn;
 };
+
+export type ExpenseShare = { id: string; name: string; amount: number };
 
 export type ExpenseTransaction = BaseTransaction & {
   type: "expense";
@@ -114,6 +124,13 @@ export type ExpenseTransaction = BaseTransaction & {
   paymentAccountId: string;
   category: ExpenseCategory;
   billPayment?: { obligationId: string; month: string };
+  shares?: ExpenseShare[];
+};
+
+export type CardRefundTransaction = BaseTransaction & {
+  type: "card-refund";
+  expenseId: string;
+  liabilityAccountId: string;
 };
 
 export type BorrowingTransaction = BaseTransaction & {
@@ -154,6 +171,7 @@ export type MealPlanUseTransaction = BaseTransaction & {
 export type Transaction =
   | IncomeTransaction
   | ExpenseTransaction
+  | CardRefundTransaction
   | BorrowingTransaction
   | DebtPaymentTransaction
   | TransferTransaction
@@ -251,6 +269,7 @@ export type FinancialPosition = {
   restrictedBalances?: AccountBalance[];
   totalRestricted?: number;
   totalLiabilities: number;
+  totalCardCredit: number;
   netFinancialPosition: number;
 };
 
@@ -267,6 +286,8 @@ export type PeriodReport = {
   endingPosition: FinancialPosition;
   transactions: Transaction[];
   incomeFunding: number;
+  purchaseReturnsReceived: number;
+  cardRefundsReceived: number;
   borrowedFunds: number;
   cashExpensesPaid: number;
   mealPlanFundingCash: number;

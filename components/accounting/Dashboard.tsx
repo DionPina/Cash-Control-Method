@@ -106,7 +106,8 @@ export default function Dashboard({ data, onNavigate, onOpenPlan, onShowTransact
       <SectionCard>
           <SectionHeading eyebrow="This week" title="Your weekly check-in" description={`${formatDate(weekly.startDate)} – ${formatDate(weekly.endDate)}`} action={<SecondaryButton type="button" onClick={onWeeklyReview}>Open weekly review</SecondaryButton>} />
           <div className="mt-5 grid gap-3 sm:grid-cols-3">
-            <LightMetric label="External cash received" value={weekly.incomeFunding + weekly.borrowedFunds} detail={`${formatCurrency(weekly.incomeFunding)} income · ${formatCurrency(weekly.borrowedFunds)} borrowed`} />
+            <LightMetric label="External cash received" value={weekly.incomeFunding + weekly.borrowedFunds + weekly.purchaseReturnsReceived}
+              detail={`${formatCurrency(weekly.incomeFunding)} income · ${formatCurrency(weekly.borrowedFunds)} borrowed${weekly.purchaseReturnsReceived ? ` · ${formatCurrency(weekly.purchaseReturnsReceived)} money back` : ""}`} />
             <LightMetric label="Money spent" value={weekly.totalExpensesIncurred} />
             <LightMetric label="Cash now" value={position.totalCash} />
           </div>
@@ -117,12 +118,16 @@ export default function Dashboard({ data, onNavigate, onOpenPlan, onShowTransact
         <summary className="cursor-pointer font-semibold text-[#020b24]">See detailed financial position and account balances</summary>
         <div className="mt-5"><SectionHeading eyebrow="Accounting foundations" title="Your full financial position" description="Cash, funding, expenses, and debts stay connected to the same transaction ledger." action={<SecondaryButton type="button" onClick={() => onNavigate("accounts")}>Manage accounts</SecondaryButton>} /></div>
         <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <FoundationCard label="Cash & assets" value={position.totalCash + (position.totalRestricted ?? 0)} detail={`${formatCurrency(position.totalCash)} cash${(position.totalRestricted ?? 0) > 0 ? ` + ${formatCurrency(position.totalRestricted ?? 0)} restricted` : ""}`} />
+          <FoundationCard label="Cash & assets" value={position.totalCash + (position.totalRestricted ?? 0) + position.totalCardCredit} detail={`${formatCurrency(position.totalCash)} cash${(position.totalRestricted ?? 0) > 0 ? ` + ${formatCurrency(position.totalRestricted ?? 0)} restricted` : ""}${position.totalCardCredit > 0 ? ` + ${formatCurrency(position.totalCardCredit)} card credit` : ""}`} />
           <FoundationCard label="Income & funding" value={monthly.incomeFunding + monthly.borrowedFunds} detail={`${formatCurrency(monthly.incomeFunding)} income · ${formatCurrency(monthly.borrowedFunds)} borrowed`} />
           <FoundationCard label="Expenses" value={monthly.totalExpensesIncurred} detail="Incurred this month, regardless of payment method" />
-          <FoundationCard label="Liabilities" value={position.totalLiabilities} detail={`${position.liabilityBalances.length} account${position.liabilityBalances.length === 1 ? "" : "s"} owed`} />
+          <FoundationCard label="Liabilities" value={position.totalLiabilities} detail="Total owed across your accounts" />
         </div>
-        <div className="mt-5 grid gap-4 lg:grid-cols-2"><PositionList title="What you own" empty="No asset accounts added" items={[...position.assetBalances, ...(position.restrictedBalances ?? [])]} /><PositionList title="What you owe" empty="No liabilities recorded" items={position.liabilityBalances} /></div>
+        <div className="mt-5 grid gap-4 lg:grid-cols-2">
+          <PositionList title="Cash and meal-plan balances" empty="No asset accounts added" items={[...position.assetBalances, ...(position.restrictedBalances ?? [])]} />
+          <PositionList title="What you owe" empty="No outstanding balances" items={position.liabilityBalances.filter((account) => account.balance > 0)} />
+          {position.totalCardCredit > 0 && <PositionList title="Card credit balances" empty="No card credits" items={position.liabilityBalances.filter((account) => account.balance < 0).map((account) => ({ ...account, balance: -account.balance }))} />}
+        </div>
         <div className="mt-4 flex items-center justify-between rounded-2xl bg-[#020b24] px-4 py-3 text-white"><span className="text-sm text-slate-300">Net financial position</span><strong>{formatCurrency(position.netFinancialPosition)}</strong></div>
       </details>
 

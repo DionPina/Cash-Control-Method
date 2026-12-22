@@ -249,6 +249,7 @@ export default function AccountsPanel({
                     openingBalance={account.openingBalance}
                     openingDate={account.openingBalanceDate}
                     currentBalance={balance}
+                    isCardCredit={account.type === "credit-card" && balance < 0}
                     details={[
                       account.interestRate !== undefined ? `${account.interestRate}% interest` : null,
                       account.minimumPayment !== undefined ? `${formatCurrency(account.minimumPayment)} minimum` : null,
@@ -315,6 +316,7 @@ function AccountCard({
   openingBalance,
   openingDate,
   currentBalance,
+  isCardCredit = false,
   details,
   onEdit,
   onDelete,
@@ -324,6 +326,7 @@ function AccountCard({
   openingBalance: number;
   openingDate: string;
   currentBalance: number;
+  isCardCredit?: boolean;
   details?: string;
   onEdit: () => void;
   onDelete: () => void;
@@ -335,8 +338,8 @@ function AccountCard({
           <h3 className="font-semibold text-[#020b24]">{name}</h3>
           <p className="text-xs text-slate-500">{type}</p>
         </div>
-        <p className={`text-lg font-semibold ${currentBalance < 0 ? "text-rose-700" : "text-[#020b24]"}`}>
-          {formatCurrency(currentBalance)}
+        <p className={`text-right text-lg font-semibold ${isCardCredit ? "text-emerald-800" : currentBalance < 0 ? "text-rose-700" : "text-[#020b24]"}`}>
+          {isCardCredit ? `${formatCurrency(-currentBalance)} credit` : formatCurrency(currentBalance)}
         </p>
       </div>
       <div className="mt-3 text-xs text-slate-600">

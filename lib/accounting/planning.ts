@@ -1,5 +1,5 @@
 import { endOfMonth, formatMonth, shiftMonth, startOfMonth } from "./dates.ts";
-import { calculateLiabilityBalance, currentFinancialPosition } from "./engine.ts";
+import { calculateLiabilityBalance, currentFinancialPosition, transactionReferencesLiability } from "./engine.ts";
 import { toCents } from "./format.ts";
 import { billDueDate, billOccurrences } from "./obligations.ts";
 import { generatePeriodReport } from "./reports.ts";
@@ -273,29 +273,39 @@ export function calculateLiabilityReserves(
   data: AccountingData,
   today: string,
 ): { items: LiabilityReserveItem[]; cardPaymentReserve: number; existingDebtBalance: number } {
+  const activity = data.transactions
+    .filter((transaction) => transaction.status === "posted" && transaction.date <= today)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt));
   const items = data.liabilityAccounts.filter((liability) => liability.openingBalanceDate <= today).map((liability) => {
-    let cardPaymentReserve = 0;
-    let existingDebtBalance = liability.openingBalance;
-    const activity = data.transactions
-      .filter((transaction) => transaction.status === "posted" && transaction.date <= today)
-      .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt));
+    let purchaseReserveCents = 0;
+    let otherBalanceCents = toCents(liability.openingBalance);
 
     for (const transaction of activity) {
-      if (transaction.type === "expense" && transaction.paymentAccountType === "liability" && transaction.paymentAccountId === liability.id) {
-        cardPaymentReserve += transaction.amount;
-      } else if (transaction.type === "meal-plan-funding" && transaction.paymentAccountType === "liability" && transaction.paymentAccountId === liability.id) {
-        cardPaymentReserve += transaction.amount;
-      } else if (transaction.type === "borrowing" && transaction.liabilityAccountId === liability.id) {
-        existingDebtBalance += transaction.amount;
-      } else if (transaction.type === "debt-payment" && transaction.liabilityAccountId === liability.id) {
-        const requestedPurchasePrincipal = transaction.purchasePrincipalAmount ?? transaction.principalAmount;
-        const purchasePrincipal = Math.min(cardPaymentReserve, requestedPurchasePrincipal, transaction.principalAmount);
-        cardPaymentReserve = Math.max(0, cardPaymentReserve - purchasePrincipal);
-        existingDebtBalance = Math.max(0, existingDebtBalance - (transaction.principalAmount - purchasePrincipal));
+      if (!transactionReferencesLiability(transaction, liability.id)) continue;
+      if (transaction.type === "expense" || transaction.type === "meal-plan-funding") {
+        const amountCents = toCents(transaction.amount);
+        const creditUsed = Math.min(amountCents, Math.max(0, -otherBalanceCents));
+        otherBalanceCents += creditUsed;
+        purchaseReserveCents += amountCents - creditUsed;
+      } else if (transaction.type === "borrowing") {
+        otherBalanceCents += toCents(transaction.amount);
+      } else if (transaction.type === "debt-payment" || transaction.type === "card-refund") {
+        const principal = toCents(transaction.type === "card-refund" ? transaction.amount : transaction.principalAmount);
+        const preferred = transaction.type === "card-refund" ? principal : toCents(transaction.purchasePrincipalAmount ?? transaction.principalAmount);
+        // Any remainder after existing debt is paid also reduces purchases. A surplus carries forward as card credit.
+        const minimumForPurchases = principal - Math.max(0, otherBalanceCents);
+        const appliedToPurchases = Math.min(purchaseReserveCents, Math.max(preferred, minimumForPurchases), principal);
+        purchaseReserveCents -= appliedToPurchases;
+        otherBalanceCents -= principal - appliedToPurchases;
       }
     }
 
-    return { liabilityAccountId: liability.id, liabilityName: liability.name, cardPaymentReserve, existingDebtBalance };
+    return {
+      liabilityAccountId: liability.id,
+      liabilityName: liability.name,
+      cardPaymentReserve: purchaseReserveCents / 100,
+      existingDebtBalance: Math.max(0, otherBalanceCents) / 100,
+    };
   });
   return {
     items,

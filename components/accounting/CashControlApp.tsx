@@ -22,6 +22,7 @@ import TransactionLedger from "./TransactionLedger";
 import { DangerButton, PrimaryButton, SecondaryButton } from "./ui";
 
 type AppArea = "home" | "record" | "plan" | "activity" | "reviews" | "accounts" | "settings";
+type RecordSource = "statement" | "purchase-return";
 
 const areas: Array<{ id: AppArea; label: string }> = [
   { id: "home", label: "Today" },
@@ -62,7 +63,13 @@ export default function CashControlApp() {
   const [planFocus, setPlanFocus] = useState<PlanFocus | null>(null);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [statementPurchase, setStatementPurchase] = useState<StatementPurchaseDraft | null>(null);
-  const recordingFromStatement = activeArea === "record" && params.get("source") === "statement" && statementPurchase !== null;
+  const [returnPurchaseId, setReturnPurchaseId] = useState<string | null>(null);
+  const [savedPurchaseReturnId, setSavedPurchaseReturnId] = useState<string | null>(null);
+  const returnPurchase = returnPurchaseId ? store.data.transactions.find((item) => item.id === returnPurchaseId && item.type === "expense") : undefined;
+  const recordSource = params.get("source");
+  const recordingFromStatement = activeArea === "record" && recordSource === "statement" && statementPurchase !== null;
+  const recordingPurchaseReturn = activeArea === "record" && recordSource === "purchase-return" && returnPurchase !== undefined;
+  const recordingRegularEntry = activeArea === "record" && !recordingFromStatement && !recordingPurchaseReturn;
   const [workspaceVersion, setWorkspaceVersion] = useState(0);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [lastBackupAt, setLastBackupAt] = useState<string | null>(null);
@@ -90,7 +97,7 @@ export default function CashControlApp() {
     const target = result ?? panel.current;
     target.focus({ preventScroll: true });
     target.scrollIntoView({ block: result ? "center" : "start", behavior: "instant" });
-  }, [activeArea, isOnboarded, store.hydrated]);
+  }, [activeArea, recordSource, isOnboarded, store.hydrated]);
 
   if (!store.hydrated) {
     return (
@@ -100,22 +107,22 @@ export default function CashControlApp() {
     );
   }
 
-  const areaHref = (area: AppArea, period: ReportView = "daily", fromStatement = false) => {
+  const areaHref = (area: AppArea, period: ReportView = "daily", source?: RecordSource) => {
     const next = new URLSearchParams(location);
     if (area === "home") next.delete("view");
     else next.set("view", area);
     if (area === "reviews" && period !== "daily") next.set("period", period);
     else next.delete("period");
-    if (area === "record" && fromStatement) next.set("source", "statement");
+    if (area === "record" && source) next.set("source", source);
     else next.delete("source");
     const query = next.toString();
     return query ? `/?${query}#app` : "/#app";
   };
 
-  const navigate = (area: AppArea, period: ReportView = "daily", fromStatement = false) => {
-    if (area === activeArea && (area !== "reviews" || reviewView === period) && (area !== "record" || fromStatement === recordingFromStatement)) return;
-    if (area !== activeArea) focusPanel.current = true;
-    window.history.pushState(null, "", areaHref(area, period, fromStatement));
+  const navigate = (area: AppArea, period: ReportView = "daily", source?: RecordSource) => {
+    if (area === activeArea && (area !== "reviews" || reviewView === period) && (area !== "record" || (source ?? null) === recordSource)) return;
+    if (area !== activeArea || area === "record") focusPanel.current = true;
+    window.history.pushState(null, "", areaHref(area, period, source));
     window.dispatchEvent(new Event(NAVIGATION_EVENT));
   };
 
@@ -147,7 +154,7 @@ export default function CashControlApp() {
       if (statementPurchase && !window.confirm("Replace the unfinished statement draft with this purchase?")) return;
       setStatementPurchase(draft);
     }
-    navigate("record", "daily", true);
+    navigate("record", "daily", "statement");
   };
 
   const returnToStatementCheck = () => {
@@ -169,6 +176,8 @@ export default function CashControlApp() {
   const resetWorkspace = () => {
     setEditingTransaction(null);
     setStatementPurchase(null);
+    setReturnPurchaseId(null);
+    setSavedPurchaseReturnId(null);
     setFilters({ ...DEFAULT_TRANSACTION_FILTERS });
     setReviewOrigin(null);
     setPlanFocus(null);
@@ -384,11 +393,11 @@ export default function CashControlApp() {
               onWeeklyReview={() => navigate("reviews", "weekly")}
             />
           )}
-          <Activity key={`record-${workspaceVersion}`} mode={activeArea === "record" && !editingTransaction && !recordingFromStatement ? "visible" : "hidden"}>
+          <Activity key={`record-${workspaceVersion}`} mode={recordingRegularEntry && !editingTransaction ? "visible" : "hidden"}>
             <TransactionForm data={store.data} onSave={store.upsertTransaction} onCreateAccount={() => navigate("accounts")} />
           </Activity>
           {editingTransaction && (
-            <Activity mode={activeArea === "record" && !recordingFromStatement ? "visible" : "hidden"}>
+            <Activity mode={recordingRegularEntry ? "visible" : "hidden"}>
               <TransactionForm
                 key={editingTransaction.id}
                 data={store.data}
@@ -416,6 +425,23 @@ export default function CashControlApp() {
                   return true;
                 }}
                 onCancelEdit={returnFromStatementPurchase} onCreateAccount={() => navigate("accounts")} />
+            </Activity>
+          )}
+          {returnPurchase?.type === "expense" && (
+            <Activity mode={recordingPurchaseReturn ? "visible" : "hidden"}>
+              <TransactionForm key={returnPurchase.id} data={store.data} returningPurchase={returnPurchase}
+                onSave={(transaction) => {
+                  if (!store.upsertTransaction(transaction)) return false;
+                  setReturnPurchaseId(null);
+                  setSavedPurchaseReturnId(transaction.id);
+                  navigate("activity");
+                  return true;
+                }}
+                onCancelEdit={() => {
+                  setReturnPurchaseId(null);
+                  navigate("activity");
+                }}
+                onCreateAccount={() => navigate("accounts")} />
             </Activity>
           )}
           <Activity key={`plan-${workspaceVersion}-${todayIso().slice(0, 7)}`} mode={activeArea === "plan" ? "visible" : "hidden"}>
@@ -448,8 +474,20 @@ export default function CashControlApp() {
                 navigate("record");
               }}
               onDelete={(id) => {
-                if (store.deleteTransaction(id) && editingTransaction?.id === id) setEditingTransaction(null);
+                if (!store.deleteTransaction(id)) return;
+                if (editingTransaction?.id === id) setEditingTransaction(null);
+                if (returnPurchaseId === id) setReturnPurchaseId(null);
+                if (savedPurchaseReturnId === id) setSavedPurchaseReturnId(null);
+                if (filters.focusTransactionId === id) setFilters({ ...filters, focusTransactionId: undefined });
               }}
+              onRecordPurchaseReturn={(purchase) => {
+                if (returnPurchaseId && returnPurchaseId !== purchase.id && !window.confirm("Replace the unfinished money-back draft?")) return;
+                setSavedPurchaseReturnId(null);
+                setReturnPurchaseId(purchase.id);
+                navigate("record", "daily", "purchase-return");
+              }}
+              savedPurchaseReturnId={savedPurchaseReturnId}
+              onDismissPurchaseReturnNotice={() => setSavedPurchaseReturnId(null)}
               onRecord={() => navigate("record")}
             />
           )}

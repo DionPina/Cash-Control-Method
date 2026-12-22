@@ -5,17 +5,20 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, TRANSACTION_TYPE_LABELS, getLabel } from "@/lib/accounting/constants";
 import { formatDate, isValidIsoDate, todayIso } from "@/lib/accounting/dates";
 import { accountNameForTransaction } from "@/lib/accounting/engine";
-import { formatCurrency } from "@/lib/accounting/format";
+import { formatCurrency, toCents } from "@/lib/accounting/format";
+import { indexReimbursements, summarizeExpenseShares } from "@/lib/accounting/sharedExpenses";
 import {
   DEFAULT_TRANSACTION_FILTERS,
   searchTransactions,
   transactionBillLabel,
   transactionCategoryLabel,
+  transactionTypeLabel,
   type TransactionFilters,
   type TransactionScope,
   type TransactionSort,
 } from "@/lib/accounting/transactionSearch";
-import type { AccountingData, ExpenseCategory, Transaction } from "@/lib/accounting/types";
+import type { AccountingData, ExpenseCategory, ExpenseTransaction, Transaction } from "@/lib/accounting/types";
+import { purchaseReturnExpenseId } from "@/lib/accounting/validation";
 
 import { DangerButton, EmptyState, Field, SecondaryButton, SectionHeading, SelectInput, StatusPill, TextInput } from "./ui";
 
@@ -39,6 +42,9 @@ type TransactionLedgerProps = {
   changeError: string | null;
   reviewReturnLabel?: string;
   onReturnToReview?: () => void;
+  onRecordPurchaseReturn: (purchase: ExpenseTransaction) => void;
+  savedPurchaseReturnId: string | null;
+  onDismissPurchaseReturnNotice: () => void;
 };
 
 type ReviewUndo = { id: string; kind: "posting" } |
@@ -47,15 +53,38 @@ type ReviewUndo = { id: string; kind: "posting" } |
 export default function TransactionLedger({
   data, filters, onFiltersChange, onEdit, onDelete, onRecord, editingId,
   onReviewTransaction, saveStatus, changeError, reviewReturnLabel, onReturnToReview,
+  onRecordPurchaseReturn, savedPurchaseReturnId, onDismissPurchaseReturnNotice,
 }: TransactionLedgerProps) {
   const [reviewFeedback, setReviewFeedback] = useState<{ text: string; accepted: boolean; undo?: ReviewUndo } | null>(null);
   const undo = reviewFeedback?.undo;
   const reviewStatus = useRef<HTMLParagraphElement>(null);
+  const results = useRef<HTMLDivElement>(null);
   const today = todayIso();
   const invalidDates = Boolean(filters.startDate && filters.endDate && filters.startDate > filters.endDate);
   const rows = useMemo(() => invalidDates ? [] : searchTransactions(data, filters), [data, filters, invalidDates]);
+  const returnsByPurchase = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const item of data.transactions) {
+      const id = purchaseReturnExpenseId(item);
+      if (!id) continue;
+      totals.set(id, (totals.get(id) ?? 0) + toCents(item.amount));
+    }
+    return totals;
+  }, [data.transactions]);
+  const sharedPurchases = useMemo(() => {
+    const reimbursementIndex = indexReimbursements(data.transactions, today);
+    const summaries = new Map<string, ReturnType<typeof summarizeExpenseShares>>();
+    let outstandingCents = 0;
+    for (const item of data.transactions) {
+      if (item.type !== "expense" || !item.shares?.length) continue;
+      const summary = summarizeExpenseShares(item.shares, reimbursementIndex.get(item.id));
+      summaries.set(item.id, summary);
+      if (item.status === "posted" && item.date <= today) outstandingCents += summary.outstandingCents;
+    }
+    return { summaries, outstandingCents };
+  }, [data.transactions, today]);
   const advancedCount = [filters.account, filters.type, filters.category, filters.startDate, filters.endDate].filter(Boolean).length;
-  const isFiltered = Boolean(filters.query.trim() || filters.scope !== "all" || advancedCount || filters.statementTransactionIds);
+  const isFiltered = Boolean(filters.query.trim() || filters.scope !== "all" || advancedCount || filters.statementTransactionIds || filters.focusTransactionId);
   const activeDates = invalidDates ? "" : dateRangeLabel(filters.startDate, filters.endDate);
   const replaceFilters = (nextFilters: TransactionFilters) => {
     setReviewFeedback(null);
@@ -70,6 +99,12 @@ export default function TransactionLedger({
     if (!reviewFeedback) return;
     reviewStatus.current?.focus();
   }, [reviewFeedback]);
+
+  useEffect(() => {
+    if (!filters.focusTransactionId || !results.current) return;
+    results.current.focus({ preventScroll: true });
+    results.current.scrollIntoView({ block: "start", behavior: "instant" });
+  }, [filters.focusTransactionId]);
 
   const reviewTransaction = (transaction: Transaction, text: string, undo?: ReviewUndo) => {
     const accepted = onReviewTransaction(transaction);
@@ -110,6 +145,14 @@ export default function TransactionLedger({
         <SecondaryButton type="button" className="min-h-11 !px-3" onClick={() => onEdit(transaction)}>{transaction.id === editingId ? "Resume edit" : "Edit"}</SecondaryButton>
         <DangerButton type="button" className="min-h-11 !px-3" onClick={() => requestDelete(transaction)}>Delete</DangerButton>
       </div>
+      {transaction.type === "expense" && transaction.status === "posted" &&
+        (data.assetAccounts.length > 0 || (transaction.paymentAccountType === "liability" &&
+          data.liabilityAccounts.some((account) => account.id === transaction.paymentAccountId && account.type === "credit-card"))) &&
+        toCents(transaction.amount) > (returnsByPurchase.get(transaction.id) ?? 0) && (
+          <button type="button" className="min-h-11 w-full text-left text-xs font-semibold text-sky-800 underline underline-offset-4 lg:text-right"
+            aria-label={`Record money back for ${transaction.description}`}
+            onClick={() => onRecordPurchaseReturn(transaction)}>Record money back</button>
+        )}
     </div>
   );
 
@@ -133,6 +176,24 @@ export default function TransactionLedger({
           : "Find an entry, check its details, or make a correction."}
         action={onReturnToReview && <SecondaryButton type="button" className="min-h-11" onClick={onReturnToReview}>{reviewReturnLabel}</SecondaryButton>}
       />
+
+      {savedPurchaseReturnId && <div className="flex flex-wrap items-center justify-between gap-x-4 rounded-xl bg-emerald-50 px-4 py-2 text-sm text-emerald-900">
+        <p role="status">{saveStatus === "saving" ? "Money-back entry added. Saving…" : saveStatus === "unsaved"
+          ? "Money-back entry added in this tab. Your browser hasn’t saved it." : "Money-back entry saved."}</p>
+        <div className="flex flex-wrap gap-x-4">
+          <button type="button" className="min-h-11 font-semibold underline underline-offset-4" onClick={() => {
+            replaceFilters({ ...DEFAULT_TRANSACTION_FILTERS, sort: filters.sort, focusTransactionId: savedPurchaseReturnId });
+            onDismissPurchaseReturnNotice();
+          }}>View entry</button>
+          <button type="button" className="min-h-11 font-semibold underline underline-offset-4" onClick={onDismissPurchaseReturnNotice}>Dismiss</button>
+        </div>
+      </div>}
+
+      {sharedPurchases.summaries.size > 0 && <div className="flex flex-wrap items-center justify-between gap-x-4 rounded-xl border border-sky-200 bg-sky-50 px-4 py-2 text-sm text-slate-900">
+        <p><strong>{formatCurrency(sharedPurchases.outstandingCents / 100)}</strong> still owed to you on shared purchases</p>
+        {filters.type !== "shared-expense" && <button type="button" className="min-h-11 font-semibold text-sky-800 underline underline-offset-4"
+          onClick={() => replaceFilters({ ...DEFAULT_TRANSACTION_FILTERS, sort: filters.sort, type: "shared-expense" })}>Show shared purchases</button>}
+      </div>}
 
       <section aria-label="Search and filter transactions" className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
         <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_11rem]">
@@ -162,6 +223,11 @@ export default function TransactionLedger({
         </div>
 
         {activeDates && <p className="mt-3 text-sm font-medium text-slate-700">{activeDates}</p>}
+        {filters.focusTransactionId && <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 text-sm">
+          <p className="text-slate-700">Showing the money-back entry you opened</p>
+          <button type="button" className="min-h-11 font-semibold text-sky-800 underline underline-offset-4"
+            onClick={() => update("focusTransactionId", undefined)}>Show other entries</button>
+        </div>}
         {filters.statementTransactionIds && (
           <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 text-sm">
             <p className="text-slate-700">Entries selected from the statement check</p>
@@ -194,7 +260,9 @@ export default function TransactionLedger({
             <Field label="Type">
               <SelectInput value={filters.type} onChange={(event) => update("type", event.target.value as TransactionFilters["type"])}>
                 <option value="">All types</option>
-                {Object.entries(TRANSACTION_TYPE_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                {Object.entries(TRANSACTION_TYPE_LABELS).filter(([value]) => value !== "card-refund").map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                <option value="purchase-return">Purchase refunds and reimbursements</option>
+                <option value="shared-expense">Shared purchases</option>
               </SelectInput>
             </Field>
             <Field label="Category">
@@ -233,6 +301,8 @@ export default function TransactionLedger({
         </div>
       )}
 
+      <div ref={results} tabIndex={filters.focusTransactionId ? -1 : undefined} role="region" aria-label="Transaction results"
+        className="min-w-0 scroll-mt-48 md:scroll-mt-36">
       {rows.length === 0 ? (
         <EmptyState
           title={invalidDates ? "Check the date range" : data.transactions.length ? noResultsTitle(filters.scope) : "Your ledger is empty"}
@@ -249,7 +319,7 @@ export default function TransactionLedger({
                 <div className="flex justify-between gap-3">
                   <div className="min-w-0">
                     <p className="wrap-anywhere text-sm font-semibold text-slate-950">{transaction.description}</p>
-                    <p className="mt-1 text-xs text-slate-600">{formatDate(transaction.date)} · {TRANSACTION_TYPE_LABELS[transaction.type]}</p>
+                    <p className="mt-1 text-xs text-slate-600">{formatDate(transaction.date)} · {transactionTypeLabel(transaction)}</p>
                   </div>
                   <div className="shrink-0 text-right">
                     <p className="text-sm font-semibold tabular-nums text-slate-950">{formatCurrency(transaction.amount)}</p>
@@ -260,7 +330,7 @@ export default function TransactionLedger({
                   {[accountNameForTransaction(transaction, data), transactionCategoryLabel(transaction)].filter(Boolean).join(" · ")}
                 </p>
                 {categoryAction(transaction)}
-                <TransactionDetails transaction={transaction} data={data} />
+                <TransactionDetails transaction={transaction} data={data} shared={sharedPurchases.summaries.get(transaction.id)} />
                 <div className="mt-3">{actions(transaction)}</div>
               </li>
             ))}
@@ -284,8 +354,8 @@ export default function TransactionLedger({
                     <td className="p-3 text-slate-600">{formatDate(transaction.date)}</td>
                     <td className="p-3">
                       <p className="wrap-anywhere font-semibold text-slate-950">{transaction.description}</p>
-                      <p className="mt-0.5 text-xs text-slate-600">{TRANSACTION_TYPE_LABELS[transaction.type]}</p>
-                      <TransactionDetails transaction={transaction} data={data} />
+                      <p className="mt-0.5 text-xs text-slate-600">{transactionTypeLabel(transaction)}</p>
+                      <TransactionDetails transaction={transaction} data={data} shared={sharedPurchases.summaries.get(transaction.id)} />
                     </td>
                     <td className="wrap-anywhere p-3 text-slate-700">
                       {accountNameForTransaction(transaction, data)}
@@ -302,6 +372,7 @@ export default function TransactionLedger({
           </div>
         </>
       )}
+      </div>
     </div>
   );
 }
@@ -344,13 +415,30 @@ function CategoryReview({ transaction, onSave }: { transaction: Transaction; onS
   );
 }
 
-function TransactionDetails({ transaction, data }: { transaction: Transaction; data: AccountingData }) {
+function TransactionDetails({ transaction, data, shared }: {
+  transaction: Transaction;
+  data: AccountingData;
+  shared?: ReturnType<typeof summarizeExpenseShares>;
+}) {
   const bill = transactionBillLabel(transaction, data);
-  if (!bill && !transaction.note && transaction.type !== "debt-payment") return null;
+  const originalId = purchaseReturnExpenseId(transaction);
+  const original = originalId ? data.transactions.find((item) => item.id === originalId) : undefined;
+  const shareId = transaction.type === "income" ? transaction.purchaseReturn?.shareId : undefined;
+  const reimbursedBy = original?.type === "expense" && shareId ? original.shares?.find((share) => share.id === shareId)?.name : undefined;
+  if (!bill && !original && !shared && !transaction.note && transaction.type !== "debt-payment") return null;
   return (
     <details className="mt-2 text-xs text-slate-600">
-      <summary className="min-h-9 cursor-pointer py-2.5 font-medium text-sky-800">Details</summary>
+      <summary className="min-h-9 cursor-pointer py-2.5 font-medium text-sky-800">{shared ? `Split details · ${formatCurrency(shared.outstandingCents / 100)} owed` : "Details"}</summary>
       {bill && <p className="wrap-anywhere">Bill: {bill}</p>}
+      {original && <p className="wrap-anywhere">Original purchase: {original.description} · {formatDate(original.date)} · {formatCurrency(original.amount)}</p>}
+      {reimbursedBy && <p className="wrap-anywhere">Reimbursed by {reimbursedBy}</p>}
+      {shared && <ul className="space-y-2 pb-2">
+        {shared.people.map((person) => <li key={person.id} className="wrap-anywhere">
+          <span className="font-semibold text-slate-900">{person.name}</span> · {formatCurrency(person.outstandingCents / 100)} owed of {formatCurrency(person.amount)}
+          {person.pendingCents > 0 && <span className="block">{formatCurrency(person.pendingCents / 100)} pending</span>}
+        </li>)}
+        {shared.unassignedCents > 0 && <li>{formatCurrency(shared.unassignedCents / 100)} received without a person assigned. Edit the reimbursement to assign it.</li>}
+      </ul>}
       {transaction.type === "debt-payment" && <p>{formatCurrency(transaction.principalAmount)} principal · {formatCurrency(transaction.interestAmount)} interest</p>}
       {transaction.note && <p className="mt-1 wrap-anywhere whitespace-pre-wrap">{transaction.note}</p>}
     </details>

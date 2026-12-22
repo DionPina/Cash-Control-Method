@@ -45,6 +45,7 @@ export function transactionReferencesAsset(
     case "meal-plan-funding":
       return transaction.paymentAccountType === "asset" && transaction.paymentAccountId === accountId;
     case "meal-plan-use":
+    case "card-refund":
       return false;
   }
 }
@@ -58,6 +59,7 @@ export function transactionReferencesLiability(
       return transaction.paymentAccountType === "liability" && transaction.paymentAccountId === accountId;
     case "borrowing":
     case "debt-payment":
+    case "card-refund":
       return transaction.liabilityAccountId === accountId;
     case "meal-plan-funding":
       return transaction.paymentAccountType === "liability" && transaction.paymentAccountId === accountId;
@@ -82,7 +84,8 @@ export function assetBalanceChangeCents(transaction: Transaction, accountId: str
 
 export function liabilityBalanceChangeCents(transaction: Transaction, accountId: string): number {
   if (!transactionReferencesLiability(transaction, accountId)) return 0;
-  return transaction.type === "debt-payment" ? -toCents(transaction.principalAmount) : toCents(transaction.amount);
+  if (transaction.type === "debt-payment") return -toCents(transaction.principalAmount);
+  return toCents(transaction.amount) * (transaction.type === "card-refund" ? -1 : 1);
 }
 
 export function calculateAssetBalance(
@@ -168,9 +171,10 @@ export function calculateFinancialPosition(
     }));
   const cashCents = assetBalances.reduce((sum, account) => sum + toCents(account.balance), 0);
   const liabilityCents = liabilityBalances.reduce(
-    (sum, account) => sum + toCents(account.balance),
+    (sum, account) => sum + Math.max(0, toCents(account.balance)),
     0,
   );
+  const cardCreditCents = liabilityBalances.reduce((sum, account) => sum + Math.max(0, -toCents(account.balance)), 0);
   const restrictedBalances = (data.mealPlanAccounts ?? [])
     .filter((account) => account.openingBalanceDate <= boundary.date)
     .map((account) => ({ id: account.id, name: account.name, balance: calculateMealPlanBalance(account, data.transactions, boundary) }));
@@ -183,7 +187,8 @@ export function calculateFinancialPosition(
     restrictedBalances,
     totalRestricted: restrictedCents / 100,
     totalLiabilities: liabilityCents / 100,
-    netFinancialPosition: (cashCents + restrictedCents - liabilityCents) / 100,
+    totalCardCredit: cardCreditCents / 100,
+    netFinancialPosition: (cashCents + restrictedCents + cardCreditCents - liabilityCents) / 100,
   };
 }
 
@@ -211,6 +216,8 @@ export function accountNameForTransaction(
       return `${liabilityName(transaction.liabilityAccountId)} → ${assetName(transaction.destinationAssetAccountId)}`;
     case "debt-payment":
       return `${assetName(transaction.cashAccountId)} → ${liabilityName(transaction.liabilityAccountId)}`;
+    case "card-refund":
+      return liabilityName(transaction.liabilityAccountId);
     case "transfer":
       return `${assetName(transaction.sourceAssetAccountId)} → ${assetName(transaction.destinationAssetAccountId)}`;
     case "meal-plan-funding": {
